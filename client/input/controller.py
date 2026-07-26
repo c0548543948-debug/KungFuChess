@@ -15,6 +15,8 @@ class GameController:
         self._last_click_pos: Position | None = None
 
     def handle_click(self, x: int, y: int) -> None:
+        if self._get_snapshot() is None:
+            return
         clicked_pos = self._mapper.to_board_position(x, y)
         current_board = self._get_snapshot().board
 

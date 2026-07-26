@@ -31,3 +31,5 @@ class GameStateSnapshot(BaseModel):
     pieces: list[dict]
     game_over: bool
     winner: str | None = None
+    width: int = 8
+    height: int = 8

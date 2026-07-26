@@ -52,7 +52,8 @@ class Renderer:
     # ------------------------------------------------------------------ #
 
     def render(self, snapshot, motion_states: list, elapsed_ms: int,
-               selected_pos=None, valid_moves: list = None) -> Img:
+               selected_pos=None, valid_moves: list = None,
+               elapsed_since_snapshot_ms: int = 0) -> Img:
         """
         מצייר פריים אחד של המשחק ומחזיר Img מוכן להצגה.
 
@@ -104,7 +105,7 @@ class Renderer:
                 is_moving = False
 
             # מצייר שכבת cooldown על הריבוע (לפני הספריט, כך שהספריט יהיה מעל)
-            self._draw_cooldown_overlay(canvas, piece)
+            self._draw_cooldown_overlay(canvas, piece, elapsed_since_snapshot_ms)
 
             # מבקשים את הפריים הנכון מה-SpriteManager
             frame = self._sprite_manager.get_frame(piece, elapsed_ms, is_moving, is_jump)
@@ -182,21 +183,22 @@ class Renderer:
         # הדבקה עם תמיכה בשקיפות (alpha) דרך מתודת draw_on של Img
         frame.draw_on(canvas, draw_x, draw_y)
 
-    def _draw_cooldown_overlay(self, canvas: Img, piece) -> None:
+    def _draw_cooldown_overlay(self, canvas: Img, piece, elapsed_since_snapshot_ms: int = 0) -> None:
         """
         מצייר אפקט cooldown על המשבצת של הכלי:
         - בהתחלה: כל הריבוע כתום מלא
         - לאט לאט: הצבע המקורי מתגלה מלמעלה למטה
         - בסוף: הריבוע חוזר לצבעו המקורי לחלוטין
         """
-        if piece.cooldown_remaining <= 0:
+        effective_cooldown = max(0, piece.cooldown_remaining - elapsed_since_snapshot_ms)
+        if effective_cooldown <= 0:
             return
 
         max_cooldown = COOLDOWN_BY_KIND.get(piece.kind, DEFAULT_COOLDOWN)
 
         # ratio: 1.0 = cooldown מלא (כל הריבוע אפור)
         #        0.0 = cooldown נגמר (אין אפור)
-        ratio = piece.cooldown_remaining / max_cooldown
+        ratio = effective_cooldown / max_cooldown
 
         # כמה פיקסלים מהריבוע עדיין אפורים (תמיד בתחתית)
         # ratio=1.0 → gray_height = cell_h (כל הריבוע)

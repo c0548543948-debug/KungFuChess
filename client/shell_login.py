@@ -1,3 +1,6 @@
+import time
+
+
 def login() -> tuple[str, str]:
     """
     מבקש שם משתמש וסיסמה בטרמינל.

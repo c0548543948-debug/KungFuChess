@@ -1,4 +1,3 @@
-
 import time
 import cv2
 
@@ -8,29 +7,43 @@ from client.input.board_mapper import BoardMapper
 from client.input.controller import GameController
 from rendering.sprite_manager import SpriteManager
 from rendering.renderer import Renderer
-
+from client.deserializer import deserialize_snapshot, build_motion_states
 ASSETS_PATH = "rendering/assets"
 WINDOW_NAME = "KungFu Chess"
 
 # מצב גלובלי שמתעדכן מהשרת
 current_snapshot = None
 active_motions = []
-
+_motion_events = []
+_game_started = False
+_login_ok = False
+_login_rating = 1200
+_snapshot_received_at_ms = 0
 
 def on_server_message(data: dict):
-    """
-    נקרא כל פעם שמגיע מסר מהשרת.
-    מעדכן את ה-snapshot וה-motions.
-    """
-    global current_snapshot, active_motions
+    global current_snapshot, active_motions, _game_started, _login_ok, _login_rating, _motion_events, _snapshot_received_at_ms
+    print(f"[CLIENT] קיבלתי: {data}")
 
     msg_type = data.get("type")
 
-    if msg_type == "snapshot":
-        current_snapshot = data["snapshot"]
+    if msg_type == "login_ok":
+        _login_ok = True
+        _login_rating = data.get("rating", 1200)
 
-    elif msg_type == "motions":
-        active_motions = data["motions"]
+    elif msg_type == "login_failed":
+        print(f"שגיאת לוגין: {data.get('message')}")
+        import sys
+        sys.exit(1)
+
+    elif msg_type == "snapshot":
+        current_snapshot = deserialize_snapshot(data["snapshot"])
+        _snapshot_received_at_ms = int(time.time() * 1000)
+
+    elif msg_type == "motion":
+        _motion_events.append(data["motion"])
+
+    elif msg_type == "game_start":
+        _game_started = True
 
 
 def make_mouse_callback(controller: GameController):
@@ -41,7 +54,7 @@ def make_mouse_callback(controller: GameController):
 
 
 def main():
-    global current_snapshot, active_motions
+    global current_snapshot, active_motions, _motion_events
 
     # --- שלב 1: לוגין ---
     username, password = login()
@@ -54,15 +67,22 @@ def main():
     ws.send({"type": "login", "username": username, "password": password})
 
     # המתנה לאישור מהשרת + קבלת דירוג
-    # (בינתיים נחכה שנייה — בהמשך נטפל בזה נכון)
-    time.sleep(1)
+    while not _login_ok:
+        time.sleep(0.1)
 
     # --- שלב 3: תפריט ---
-    rating = current_snapshot.get("rating", 1200) if current_snapshot else 1200
-    choice = show_menu(username, rating)
+    choice = show_menu(username, _login_rating)  # ← משתמשים במה שהגיע מהשרת
     ws.send({"type": choice})
 
-    # --- שלב 4: אתחול רכיבי view ---
+    # --- שלב 4: המתנה לשחקן שני ---
+    print("מחכה לשחקן שני...")
+    while not _game_started:
+        time.sleep(0.1)
+
+    while current_snapshot is None:
+        time.sleep(0.1)
+
+    # --- שלב 5: אתחול רכיבי view (רק אחרי שהמשחק התחיל!) ---
     sprite_manager = SpriteManager(ASSETS_PATH, piece_size=80)
     renderer = Renderer(sprite_manager, board_path=f"{ASSETS_PATH}/board.png")
     mapper = BoardMapper()
@@ -75,23 +95,27 @@ def main():
     cv2.namedWindow(WINDOW_NAME)
     cv2.setMouseCallback(WINDOW_NAME, make_mouse_callback(controller))
 
-    start_time = time.time()
-
-    # --- שלב 5: לולאת 16ms ---
+    # --- שלב 6: לולאת 16ms ---
     while True:
         if current_snapshot is None:
-            # עדיין מחכים לסנאפשוט ראשון מהשרת
             cv2.waitKey(16)
             continue
 
-        elapsed_ms = int((time.time() - start_time) * 1000)
+        current_time_ms = int(time.time() * 1000)
+
+        active_motions, _motion_events = build_motion_states(
+            _motion_events, current_time_ms, current_snapshot
+        )
+
+        elapsed_since_snapshot = current_time_ms - _snapshot_received_at_ms
 
         selected_pos = controller.selected_position
         canvas = renderer.render(
             current_snapshot,
             active_motions,
-            elapsed_ms,
-            selected_pos=selected_pos
+            current_time_ms,
+            selected_pos=selected_pos,
+            elapsed_since_snapshot_ms=elapsed_since_snapshot
         )
 
         cv2.imshow(WINDOW_NAME, canvas.img)

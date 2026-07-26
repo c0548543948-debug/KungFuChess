@@ -1,11 +1,18 @@
 import asyncio
-import websockets
+from fastapi import FastAPI, WebSocket
 from server.db.database import init_db
-from server.api.websocket_handler import handler
+from server.api.websocket_handler import handler, broadcast_to_room
 from server.bus.event_bus import bus
 from server.bus.events import GameEvent
 from server.services import elo_service, game_service, room_service
-from server.config import HOST, PORT
+from server.serializer import serialize_snapshot
+
+app = FastAPI()
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(ws: WebSocket):
+    await handler(ws)
 
 
 def on_game_over(data: dict):
@@ -29,23 +36,19 @@ def on_player_disconnected(data: dict):
     print(f"[LOG] {data['username']} disconnected from room {data['room_id']}")
 
 
-async def main():
-    init_db()
-
-    bus.subscribe(GameEvent.GAME_OVER, on_game_over)
-    bus.subscribe(GameEvent.MOVE_MADE, on_move_made)
-    bus.subscribe(GameEvent.PLAYER_CONNECTED, on_player_connected)
-    bus.subscribe(GameEvent.PLAYER_DISCONNECTED, on_player_disconnected)
-    asyncio.create_task(game_loop())
-
-    async with websockets.serve(handler, HOST, PORT):
-        print(f"Server running on ws://{HOST}:{PORT}")
-        await asyncio.Future()
-
 async def game_loop():
     while True:
         for room_id in list(game_service._games.keys()):
-            captured_kings = game_service.advance_game(room_id)
+            captured_kings, board_changed = game_service.advance_game(room_id)
+
+            if board_changed:
+                snapshot = game_service.get_snapshot(room_id)
+                if snapshot:
+                    await broadcast_to_room(room_id, {
+                        "type": "snapshot",
+                        "snapshot": serialize_snapshot(snapshot)
+                    })
+
             if captured_kings:
                 room = room_service.get_room_by_id(room_id)
                 loser_color = captured_kings[0]
@@ -57,7 +60,15 @@ async def game_loop():
                     "loser": loser,
                     "room_id": room_id
                 })
+
         await asyncio.sleep(0.016)
 
-if __name__ == "__main__":
-    asyncio.run(main())
+
+@app.on_event("startup")
+async def startup():
+    init_db()
+    bus.subscribe(GameEvent.GAME_OVER, on_game_over)
+    bus.subscribe(GameEvent.MOVE_MADE, on_move_made)
+    bus.subscribe(GameEvent.PLAYER_CONNECTED, on_player_connected)
+    bus.subscribe(GameEvent.PLAYER_DISCONNECTED, on_player_disconnected)
+    asyncio.create_task(game_loop())

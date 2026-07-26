@@ -42,21 +42,20 @@ def create_game(room_id: str) -> None:
     _last_update[room_id] = time.time()
 
 
-def advance_game(room_id: str) -> list:
-    """
-    מקדם את שעון הפיזיקה של המשחק.
-    מחזיר רשימת מלכים שנלכדו (אם יש).
-    נקרא מלולאה ברקע בשרת.
-    """
+def advance_game(room_id: str) -> tuple[list, bool]:
     engine = _games.get(room_id)
     if engine is None:
-        return []
+        return [], False
 
+    motions_before = len(engine._arbiter._active_motions)
     now = time.time()
     delta_ms = int((now - _last_update[room_id]) * 1000)
     _last_update[room_id] = now
+    captured_kings = engine.wait(delta_ms)
+    motions_after = len(engine._arbiter._active_motions)
 
-    return engine.wait(delta_ms)
+    board_changed = bool(captured_kings) or motions_after < motions_before
+    return captured_kings, board_changed
 
 
 def _parse_pos(pos_str: str) -> Position:
@@ -117,3 +116,23 @@ def end_game(room_id: str) -> None:
     _games.pop(room_id, None)
     _last_update.pop(room_id, None)
 
+def get_last_motion_metadata(room_id: str, start_time_ms: int) -> dict | None:
+    engine = _games.get(room_id)
+    if not engine:
+        return None
+    motions = engine._arbiter._active_motions
+    if not motions:
+        return None
+    motion = motions[-1]
+    return {
+        "piece_id": motion.piece.id,
+        "piece_kind": motion.piece.kind,
+        "piece_color": motion.piece.color,
+        "start_row": motion.source.row,
+        "start_col": motion.source.col,
+        "end_row": motion.target.row,
+        "end_col": motion.target.col,
+        "start_time_ms": start_time_ms,
+        "duration_ms": motion.total_duration_ms,
+        "is_jump": motion.is_jump
+    }
