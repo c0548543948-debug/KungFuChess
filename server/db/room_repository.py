@@ -1,26 +1,30 @@
-# server/db/room_repository.py
+"""
+שכבת תאימות בלבד — הוחלפה ב-GameManager.
 
-_rooms: dict = {}  # room_id → RoomState
+החדרים מעולם לא נשמרו כאן במסד נתונים אלא ב-dict בזיכרון, ולכן המקום
+הטבעי שלהם אינו תיקיית db. הם עברו ל-server/services/game_manager.py.
+
+לקוד חדש: השתמשי ישירות ב-
+    from server.services.game_manager import manager
+"""
+from server.services.game_manager import manager
 
 
 def create_room(room_id: str, username: str):
-    _rooms[room_id] = {"room_id": room_id, "white": username, "black": None, "viewers": []}
+    """
+    נשמר לתאימות. שימי לב: ל-GameManager יש הקצאת מזהים משלו, ולכן
+    room_id שמועבר כאן מתעלמים ממנו והחדר מקבל מזהה חדש.
+    """
+    return manager.create_room(username)
 
 
 def get_room(room_id: str):
-    return _rooms.get(room_id)
+    return manager.get_room(room_id)
 
 
 def join_room(room_id: str, username: str):
-    room = _rooms.get(room_id)
-    if room is None:
-        return None
-    if room["black"] is None:
-        room["black"] = username
-    else:
-        room["viewers"].append(username)
-    return room
+    return manager.join_room(room_id, username)
 
 
 def delete_room(room_id: str):
-    _rooms.pop(room_id, None)
+    manager.remove_room(room_id)

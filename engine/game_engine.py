@@ -12,10 +12,20 @@ class GameEngine:
     def get_snapshot(self) -> GameState:
         return self._state.clone()
 
-    def move_request(self, source: Position, target: Position) -> dict:
+    def move_request(self, source: Position, target: Position,
+                     actor_color: str | None = None) -> dict:
+        """
+        actor_color — הצבע של השחקן שביקש את המהלך, כפי שנגזר בשרת
+        מהזהות המאומתת. None מדלג על בדיקת הבעלות (טסטים וכלים פנימיים).
+
+        עד עכשיו לא הייתה כאן בדיקת בעלות כלל, ולכן כל שחקן — ואפילו צופה —
+        יכול היה להזיז כל כלי על הלוח, כולל של היריב.
+        """
         if self._state.game_over:
             return {"IS_ACCEPTED": False, "REASON": "GAME OVER"}
         piece = self._state.board.get_piece_at(source)
+        if actor_color is not None and piece is not None and piece.color != actor_color:
+            return {"IS_ACCEPTED": False, "REASON": "NOT YOUR PIECE"}
         if piece and piece.cooldown_remaining > 0:
             return {"IS_ACCEPTED": False, "REASON": "PIECE IN COOLDOWN"}
         if self._arbiter.is_route_active(self._state.board, source, target):
@@ -26,13 +36,15 @@ class GameEngine:
         self._arbiter.start_motion(self._state.board, source, target)
         return {"IS_ACCEPTED": True, "REASON": "OK"}
 
-    def jump_request(self, source: Position) -> dict:
+    def jump_request(self, source: Position, actor_color: str | None = None) -> dict:
         """הכלי קופץ מעל הריבוע שלו — אין יעד."""
         if self._state.game_over:
             return {"IS_ACCEPTED": False, "REASON": "GAME OVER"}
         piece = self._state.board.get_piece_at(source)
         if piece is None:
             return {"IS_ACCEPTED": False, "REASON": "NO PIECE"}
+        if actor_color is not None and piece.color != actor_color:
+            return {"IS_ACCEPTED": False, "REASON": "NOT YOUR PIECE"}
         if piece.cooldown_remaining > 0:
             return {"IS_ACCEPTED": False, "REASON": "PIECE IN COOLDOWN"}
         if self._arbiter.is_piece_moving(piece):

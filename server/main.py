@@ -1,14 +1,25 @@
 import asyncio
 import time
+
 from fastapi import FastAPI, WebSocket
-from server.db.database import init_db
-from server.api.websocket_handler import handler, broadcast_to_room
+
+from server.api.connection_manager import connections
+from server.api.http_router import router as http_router
+from server.api.websocket_handler import (
+    handler, broadcast_to_room, handle_resign, _user_rooms,
+)
+from server.bus import subscribers
 from server.bus.event_bus import bus
 from server.bus.events import GameEvent
-from server.services import elo_service, game_service, room_service
+from server.config import DISCONNECT_RESIGN_SEC
+from server.db.database import init_db
 from server.serializer import serialize_snapshot
+from server.services import game_service
+from server.services.game_manager import manager
+from server.services.matchmaker import matchmaker
 
 app = FastAPI()
+app.include_router(http_router)
 
 # קצב שידור המצב ללקוחות, בשניות. מנותק בכוונה מקצב הטיק של הסימולציה:
 # דיוק הסימולציה ועלות הרשת הם שני שיקולים נפרדים.
@@ -19,31 +30,79 @@ BROADCAST_INTERVAL_SEC = 0.1   # 10Hz
 # מתי שודר snapshot לאחרונה בכל חדר: room_id → time.time()
 _last_broadcast: dict[str, float] = {}
 
+# שחקנים מנותקים שממתינים ל-resign אוטומטי: username → זמן הניתוק
+_pending_resign: dict[str, float] = {}
+
 
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
     await handler(ws)
 
 
+# --------------------------------------------------------------------- #
+#  מנויי bus שנשארים כאן (מחזור חיים, להבדיל מתיעוד)                       #
+# --------------------------------------------------------------------- #
+
 def on_game_over(data: dict):
-    winner = data.get("winner")
-    loser = data.get("loser")
+    """
+    מפנה את החדר בתום משחק.
+    עדכון הדירוגים עבר ל-ScoreTracker ב-server/bus/subscribers.py.
+    """
     room_id = data.get("room_id")
-    if winner and loser:
-        elo_service.update_ratings(winner, loser)
-    game_service.end_game(room_id)
-
-
-def on_move_made(data: dict):
-    print(f"[LOG] {data['username']} moved: {data['command']} in room {data['room_id']}")
-
-
-def on_player_connected(data: dict):
-    print(f"[LOG] {data['username']} connected")
+    _last_broadcast.pop(room_id, None)
+    manager.remove_room(room_id)
 
 
 def on_player_disconnected(data: dict):
-    print(f"[LOG] {data['username']} disconnected from room {data['room_id']}")
+    """
+    מתחיל ספירה לאחור ל-resign אוטומטי (שקופית 5).
+    התיעוד עצמו נעשה ב-ConnectionLogTracker.
+    """
+    username = data.get("username")
+    if username and data.get("room_id"):
+        _pending_resign[username] = time.time()
+
+
+def on_player_connected(data: dict):
+    """חיבור מחדש בתוך חלון הזמן מבטל את ה-resign הממתין."""
+    _pending_resign.pop(data.get("username"), None)
+
+
+# --------------------------------------------------------------------- #
+#  הלולאה הראשית                                                          #
+# --------------------------------------------------------------------- #
+
+async def _tick_disconnects(now: float) -> None:
+    """
+    ספירה לאחור לשחקנים מנותקים: משדר את הזמן שנותר, ומכריז resign
+    כשהוא נגמר. DISCONNECT_RESIGN_SEC ישב ב-config ואיש לא קרא לו.
+    """
+    for username, disconnected_at in list(_pending_resign.items()):
+        room_id = _user_rooms.get(username)
+        if not room_id or manager.get_room(room_id) is None:
+            _pending_resign.pop(username, None)
+            continue
+
+        remaining = DISCONNECT_RESIGN_SEC - (now - disconnected_at)
+
+        if remaining <= 0:
+            _pending_resign.pop(username, None)
+            await handle_resign(username, room_id)
+        else:
+            await broadcast_to_room(room_id, {
+                "type": "opponent_disconnected",
+                "username": username,
+                "seconds_left": int(remaining) + 1,
+            })
+
+
+async def _tick_matchmaking() -> None:
+    """מודיע לממתינים שעברה דקה בלי יריב (שקופית 5)."""
+    for username in matchmaker.expired():
+        await connections.send_to_player(username, {
+            "type": "match_not_found",
+            "message": "לא נמצא יריב מתאים. נסה שוב.",
+        })
 
 
 async def game_loop():
@@ -70,17 +129,25 @@ async def game_loop():
                     })
 
             if captured_kings:
-                room = room_service.get_room_by_id(room_id)
+                room = manager.get_room(room_id)
+                if not room:
+                    continue
                 loser_color = captured_kings[0]
                 winner_color = "black" if loser_color == "white" else "white"
                 winner = room["white"] if winner_color == "white" else room["black"]
                 loser = room["black"] if winner_color == "white" else room["white"]
-                _last_broadcast.pop(room_id, None)
+                await broadcast_to_room(room_id, {
+                    "type": "game_over", "winner": winner,
+                    "loser": loser, "reason": "king_captured",
+                })
                 bus.publish(GameEvent.GAME_OVER, {
                     "winner": winner,
                     "loser": loser,
                     "room_id": room_id
                 })
+
+        await _tick_disconnects(now)
+        await _tick_matchmaking()
 
         await asyncio.sleep(0.016)
 
@@ -88,8 +155,13 @@ async def game_loop():
 @app.on_event("startup")
 async def startup():
     init_db()
+
+    # מנויי התיעוד והניקוד — התיבה SUBSCRIBERS בתרשים
+    subscribers.register_all(bus)
+
+    # מנויי מחזור חיים
     bus.subscribe(GameEvent.GAME_OVER, on_game_over)
-    bus.subscribe(GameEvent.MOVE_MADE, on_move_made)
     bus.subscribe(GameEvent.PLAYER_CONNECTED, on_player_connected)
     bus.subscribe(GameEvent.PLAYER_DISCONNECTED, on_player_disconnected)
+
     asyncio.create_task(game_loop())

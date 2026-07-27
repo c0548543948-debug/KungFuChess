@@ -3,7 +3,7 @@ import sys, os; sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../.
 from engine.model.motion import Motion
 from engine.model.piece import Piece
 from engine.model.position import Position
-from engine.config import STEP_DURATION_MS
+from engine.config import STEP_DURATION_MS, JUMP_DURATION_MS
 
 def make_piece(kind="rook", color="white", row=0, col=0):
     return Piece(f"{color}_{kind}_{row}_{col}", color, kind, Position(row, col))
@@ -73,14 +73,21 @@ class TestMotion(unittest.TestCase):
         self.assertEqual(len(m.steps), 1)
 
     def test_jump_duration_equals_one_step(self):
+        # הקפיצה נמשכת צעד אחד — אבל בקצב הקפיצה, לא בקצב ההליכה.
+        # ה-assets מגדירים 3.0 משבצות/שנייה לקפיצה מול 1.5 להליכה,
+        # כלומר קפיצה מהירה פי 2. קודם לכן שניהם היו זהים בטעות.
         p = make_piece(row=1, col=1)
         m = Motion(p, Position(1, 1), is_jump=True)
-        self.assertEqual(m.total_duration_ms, STEP_DURATION_MS)
+        self.assertEqual(m.total_duration_ms, JUMP_DURATION_MS)
+
+    def test_jump_is_faster_than_walking(self):
+        p = make_piece(row=1, col=1)
+        self.assertLess(JUMP_DURATION_MS, STEP_DURATION_MS)
 
     def test_jump_not_finished_before_duration(self):
         p = make_piece(row=1, col=1)
         m = Motion(p, Position(1, 1), is_jump=True)
-        m.advance_time(STEP_DURATION_MS - 100)
+        m.advance_time(JUMP_DURATION_MS - 100)
         self.assertFalse(m.is_finished)
 
     def test_jump_finished_after_duration(self):

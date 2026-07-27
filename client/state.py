@@ -1,0 +1,119 @@
+"""
+ClientState — התיבה "Local state" מהתרשים.
+
+מרכז את כל המצב שהיה פזור ב-15 משתנים גלובליים ב-client/main.py:
+לוח, כלים בתנועה, cooldowns, סטטוס וסשן, מצב חדר ושגיאות.
+
+למה זה חשוב מעבר לסדר: הרנדרר קיבל קודם snapshot גולמי ורשימת תנועות
+נפרדת, והיה צריך ליישב ביניהם תוך כדי ציור. שם בדיוק ישבו הבאגים של
+הקפיצה השטוחה ושל הכלי הנעלם. כשיש אובייקט מצב אחד, מה שהמסך מצייר
+הוא תמיד מה שהמצב אומר.
+"""
+import time
+
+from client.deserializer import deserialize_snapshot, build_motion_states
+
+
+class ClientState:
+    def __init__(self):
+        # --- סשן ---
+        self.username: str | None = None
+        self.login_ok: bool = False
+        self.rating: int = 1200
+
+        # --- חדר ---
+        self.room_id: str | None = None
+        self.room_role: str | None = None      # "white" / "black" / "viewer"
+        self.room_ack: bool = False            # השרת ענה על create/join
+        self.room_error: str | None = None
+        self.last_room_error: str | None = None
+
+        # --- לוח ותנועה ---
+        self.snapshot = None
+        self.snapshot_received_at_ms: int = 0
+        self.motion_events: list = []
+        self.active_motions: list = []
+
+        # --- סטטוס משחק ---
+        self.game_started: bool = False
+        self.game_over_info: dict | None = None
+        self.match_failed: str | None = None
+
+    # ------------------------------------------------------------------ #
+    #  עדכונים מהשרת                                                       #
+    # ------------------------------------------------------------------ #
+
+    def apply_snapshot(self, snapshot_data: dict) -> None:
+        self.snapshot = deserialize_snapshot(snapshot_data)
+        self.snapshot_received_at_ms = int(time.time() * 1000)
+
+    def add_motion(self, event: dict) -> None:
+        self.motion_events.append(event)
+
+    def set_room(self, room_id: str | None, role: str | None) -> None:
+        if room_id:
+            self.room_id = room_id
+        if role:
+            self.room_role = role
+
+    def fail_room(self, message: str) -> None:
+        self.room_error = message
+        self.last_room_error = message
+        self.room_ack = True
+
+    def consume_room_ack(self) -> bool:
+        """
+        קורא את תשובת השרת על create/join ומאפס אותה.
+        מחזיר True אם הפעולה הצליחה.
+        """
+        ok = self.room_ack and self.room_error is None
+        self.room_ack = False
+        self.room_error = None
+        return ok
+
+    # ------------------------------------------------------------------ #
+    #  מצב נגזר לצורך ציור                                                 #
+    # ------------------------------------------------------------------ #
+
+    def tick(self, now_ms: int) -> None:
+        """
+        מעדכן את התנועות הפעילות לנקודת הזמן הנוכחית.
+        נקרא פעם אחת לכל פריים, לפני הציור.
+        """
+        if self.snapshot is None:
+            return
+        self.active_motions, self.motion_events = build_motion_states(
+            self.motion_events, now_ms, self.snapshot
+        )
+
+    def elapsed_since_snapshot_ms(self, now_ms: int) -> int:
+        """
+        כמה זמן עבר מאז ה-snapshot האחרון. הרנדרר מחסיר את זה מה-cooldown
+        כדי שהמד יירד ברציפות ולא בקפיצות של 100ms בין שידורים.
+        """
+        return max(0, now_ms - self.snapshot_received_at_ms)
+
+    @property
+    def board(self):
+        return self.snapshot.board if self.snapshot else None
+
+    @property
+    def my_color(self) -> str | None:
+        """הצבע שלי, או None אם אני צופה."""
+        return self.room_role if self.room_role in ("white", "black") else None
+
+    @property
+    def is_viewer(self) -> bool:
+        return self.room_role == "viewer"
+
+    @property
+    def is_game_over(self) -> bool:
+        if self.game_over_info is not None:
+            return True
+        return bool(self.snapshot and self.snapshot.game_over)
+
+    @property
+    def winner(self) -> str | None:
+        if self.game_over_info:
+            return self.game_over_info.get("winner")
+        return self.snapshot.winner if self.snapshot else None

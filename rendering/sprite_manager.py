@@ -1,3 +1,4 @@
+import json
 import pathlib
 import cv2
 
@@ -8,14 +9,34 @@ from rendering.img import Img
 class SpriteManager:
     """
     אחראי על:
-    1. טעינת כל הספריטים מהדיסק לזיכרון בעת האתחול
-    2. החלטה איזה אנימציה להציג (idle / move / jump / short_rest)
-    3. חישוב מתמטי של איזה פריים בתוך האנימציה להציג
+    1. טעינת כל הספריטים והמטא-דאטה שלהם מהדיסק לזיכרון בעת האתחול
+    2. החלטה איזה אנימציה להציג (idle / move / jump / short_rest / long_rest)
+    3. חישוב איזה פריים בתוך האנימציה להציג, לפי שעון נפרד לכל כלי
     4. החזרת אובייקט Img של הפריים הנכון
+
+    מה השתנה מהגרסה הקודמת:
+
+    א. config.json לא נקרא כלל. ה-FPS היה מקובע ל-8 לכל המצבים, בעוד הקבצים
+       מגדירים ערך שונה לכל state (idle 9, move 10, jump 10, short_rest 4,
+       long_rest 3). גם is_loop ו-next_state_when_finished לא היו בשימוש.
+
+    ב. הפריים חושב לפי שעון גלובלי:
+           frame_index = (elapsed_ms // frame_duration) % len(frames)
+       כאשר elapsed_ms היה זמן יוניקס. התוצאה: כל הכלים על הלוח הציגו את אותו
+       פריים בדיוק, ומחזור ההליכה של כלי שיצא לדרך התחיל באמצע במקום מפריים 0.
+       כאן יש שעון לכל כלי, שמתאפס בכל מעבר מצב.
+
+    ג. is_loop=false בקפיצה לא כובד — הקפיצה רצה בלולאה במקום להתנגן פעם אחת.
+
+    ד. long_rest נטען לזיכרון ולא הוצג לעולם, כי בחירת המצב הסתפקה ב-short_rest.
+       עכשיו next_state_when_finished קובע: אחרי move → long_rest, אחרי jump →
+       short_rest, בדיוק כפי שמוגדר ב-assets.
     """
 
-    # כמה פריימים של אנימציה מוצגים בשנייה
-    FPS = 8
+    # ברירות מחדל, לשימוש רק אם config.json חסר או פגום
+    DEFAULT_FPS = 8
+    DEFAULT_IS_LOOP = True
+    DEFAULT_NEXT_STATE = "idle"
 
     # ממפה מ-kind של הכלי (מהמודל) לאות בשם תיקיית ה-assets
     # למשל: piece.kind == "bishop" → תיקיית "BB" או "BW"
@@ -41,12 +62,15 @@ class SpriteManager:
         """
         self._piece_size = piece_size
 
-        # כמה מילישניות כל פריים מוצג? למשל FPS=8 → 125ms לפריים
-        self._frame_duration_ms = 1000 // self.FPS
-
-        # מילון מקונן שמחזיק את כל הספריטים טעונים בזיכרון:
-        # { "BB": { "idle": [Img, Img, ...], "move": [...], ... }, "BW": { ... }, ... }
+        # { "BB": { "idle": [Img, ...], "move": [...], ... }, "BW": { ... } }
         self._sprites: dict = {}
+
+        # { "BB": { "idle": {"frame_ms": 111, "is_loop": True, "next": "idle"} } }
+        self._meta: dict = {}
+
+        # שעון אנימציה לכל כלי: piece_id → {"state": str, "started_ms": int}
+        # זה מה שמאפשר לשני כלים זהים להיות בשלבים שונים של אותה אנימציה.
+        self._anim: dict = {}
 
         # טוען הכל מהדיסק לזיכרון — קורה פעם אחת בלבד בהפעלה
         self._load_all_sprites(assets_path)
@@ -55,41 +79,64 @@ class SpriteManager:
     #  טעינה                                                               #
     # ------------------------------------------------------------------ #
 
+    def _read_state_config(self, state_folder: pathlib.Path) -> dict:
+        """
+        קורא את config.json של state מסוים ומחזיר מטא-דאטה מנורמל.
+        נופל חזרה לברירות מחדל אם הקובץ חסר, פגום או חלקי.
+        """
+        fps = self.DEFAULT_FPS
+        is_loop = self.DEFAULT_IS_LOOP
+        next_state = self.DEFAULT_NEXT_STATE
+
+        try:
+            with open(state_folder / "config.json", encoding="utf-8") as f:
+                cfg = json.load(f)
+            graphics = cfg.get("graphics", {})
+            physics = cfg.get("physics", {})
+
+            fps = int(graphics.get("frames_per_sec", fps)) or self.DEFAULT_FPS
+            is_loop = bool(graphics.get("is_loop", is_loop))
+            next_state = physics.get("next_state_when_finished") or next_state
+        except (OSError, ValueError, TypeError):
+            pass  # נשארים עם ברירות המחדל
+
+        return {
+            "frame_ms": max(1, 1000 // fps),   # כמה זמן כל פריים מוצג
+            "is_loop": is_loop,
+            "next": next_state,
+        }
+
     def _load_all_sprites(self, assets_path: str) -> None:
         """
         עוברת על כל תיקיית כלי (BB, BW, KB, ...) ועל כל state (idle, move, ...)
-        וטוענת את הפריימים לזיכרון בסדר נכון.
+        וטוענת את הפריימים ואת המטא-דאטה שלהם לזיכרון.
         """
         pieces_root = pathlib.Path(assets_path) / "pieces_classic"
 
-        for piece_folder in pieces_root.iterdir():
-            # piece_folder.name = "BB", "BW", "KB" וכו'
-            folder_key = piece_folder.name
+        for piece_folder in sorted(pieces_root.iterdir()):
+            folder_key = piece_folder.name          # "BB", "BW", "KB" וכו'
             self._sprites[folder_key] = {}
+            self._meta[folder_key] = {}
 
-            states_root = piece_folder / "states"
-            for state_folder in states_root.iterdir():
-                # state_folder.name = "idle", "move", "jump", "short_rest", "long_rest"
-                state_name = state_folder.name
+            for state_folder in sorted((piece_folder / "states").iterdir()):
+                state_name = state_folder.name      # "idle", "move", "jump", ...
 
-                sprites_dir = state_folder / "sprites"
-
-                # ממיינים לפי שם הקובץ כך שהפריימים ייטענו בסדר 1, 2, 3, 4, 5
-                # sorted() עם key=lambda f: f.name עובד כי השם מתחיל במספר
-                sprite_files = sorted(sprites_dir.iterdir(), key=lambda f: f.name)
+                # ממיינים לפי שם הקובץ כדי שהפריימים ייטענו בסדר 1, 2, 3, 4, 5
+                sprite_files = sorted((state_folder / "sprites").iterdir(),
+                                      key=lambda f: f.name)
 
                 frames = []
                 for sprite_file in sprite_files:
-                    # טוענים כל פריים ומשנים גודל ל-piece_size
                     img = Img().read(
                         str(sprite_file),
                         size=(self._piece_size, self._piece_size),
-                        keep_aspect=True,           # שומרים יחס גובה-רוחב
-                        interpolation=cv2.INTER_AREA  # INTER_AREA מתאים לכיווץ
+                        keep_aspect=True,
+                        interpolation=cv2.INTER_AREA
                     )
                     frames.append(img)
 
                 self._sprites[folder_key][state_name] = frames
+                self._meta[folder_key][state_name] = self._read_state_config(state_folder)
 
     # ------------------------------------------------------------------ #
     #  עזר פנימי                                                           #
@@ -98,28 +145,43 @@ class SpriteManager:
     def _get_folder_key(self, piece) -> str:
         """
         ממיר אובייקט Piece לשם תיקיית ה-assets שלו.
-        לדוגמה: bishop + black → "BB"
-                 king   + white → "KW"
+        לדוגמה: bishop + black → "BB", king + white → "KW"
         """
-        kind_letter  = self.KIND_TO_LETTER[piece.kind]
+        kind_letter = self.KIND_TO_LETTER[piece.kind]
         color_letter = self.COLOR_TO_LETTER[piece.color]
         return kind_letter + color_letter
 
-    def _pick_state_name(self, piece, is_moving: bool, is_jump: bool) -> str:
+    def _pick_state_name(self, piece, is_moving: bool, is_jump: bool, folder_key: str) -> str:
         """
-        מחליט איזה אנימציה להפעיל לפי מצב הכלי:
+        מחליט איזה אנימציה להפעיל:
 
-        is_jump    → "jump"       (קפיצה הגנתית)
-        is_moving  → "move"       (הליכה רגילה בין משבצות)
-        cooldown>0 → "short_rest" (ממתין אחרי מהלך)
-        אחרת       → "idle"       (עומד בשקט)
+        is_jump    → "jump"
+        is_moving  → "move"
+        cooldown>0 → מצב המנוחה שנקבע ב-next_state_when_finished של המצב הקודם:
+                     אחרי הליכה → "long_rest", אחרי קפיצה → "short_rest"
+        אחרת       → "idle"
         """
         if is_jump:
             return "jump"
         if is_moving:
             return "move"
+
         if piece.cooldown_remaining > 0:
-            return "short_rest"
+            previous = self._anim.get(piece.id, {}).get("state")
+
+            # זה עתה סיים תנועה — שואלים את ה-assets לאן ממשיכים
+            if previous in ("move", "jump"):
+                next_state = self._meta[folder_key][previous]["next"]
+                if next_state in self._sprites[folder_key]:
+                    return next_state
+
+            # כבר במנוחה — נשארים בה עד שה-cooldown נגמר
+            if previous in ("short_rest", "long_rest"):
+                return previous
+
+            # נכנס ל-cooldown בלי שראינו את התנועה (למשל אחרי חיבור מחדש)
+            return "short_rest" if "short_rest" in self._sprites[folder_key] else "idle"
+
         return "idle"
 
     # ------------------------------------------------------------------ #
@@ -130,23 +192,37 @@ class SpriteManager:
                   is_moving: bool = False,
                   is_jump: bool = False) -> Img:
         """
-        מחזיר את הפריים הנכון של האנימציה עבור הכלי בנקודת הזמן elapsed_ms.
+        מחזיר את הפריים הנכון עבור הכלי בנקודת הזמן elapsed_ms.
 
-        piece      - אובייקט Piece מהמודל
-        elapsed_ms - כמה מילישניות עברו מתחילת המשחק (לחישוב הפריים)
-        is_moving  - True אם הכלי כרגע בתנועה (ה-Renderer שולח את זה)
-        is_jump    - True אם הכלי כרגע בקפיצה
+        piece      - אובייקט Piece (או PieceView בצד הלקוח)
+        elapsed_ms - שעון במילישניות. משמש כנקודת ייחוס בלבד: מה שקובע הוא
+                     כמה זמן חלף מאז שהכלי הזה נכנס למצב הנוכחי.
+        is_moving  - True אם הכלי בתנועה רגילה
+        is_jump    - True אם הכלי באמצע קפיצה
         """
         folder_key = self._get_folder_key(piece)
-        state_name = self._pick_state_name(piece, is_moving, is_jump)
+        state_name = self._pick_state_name(piece, is_moving, is_jump, folder_key)
 
         frames = self._sprites[folder_key][state_name]
+        meta = self._meta[folder_key][state_name]
 
-        # חישוב מספר הפריים:
-        # elapsed_ms // frame_duration_ms  = כמה פריימים כולל עברו מתחילת המשחק
-        # % len(frames)                    = מודולו מספר הפריימים → סיבוב בלופ
-        # דוגמה: elapsed=600ms, FPS=8 (125ms/frame), 5 פריימים
-        #   600 // 125 = 4 פריימים עברו → 4 % 5 = פריים מספר 4
-        frame_index = (elapsed_ms // self._frame_duration_ms) % len(frames)
+        # שעון פרטי לכלי: מתאפס בכל מעבר מצב, כך שכל אנימציה מתחילה מפריים 0
+        record = self._anim.get(piece.id)
+        if record is None or record["state"] != state_name:
+            record = {"state": state_name, "started_ms": elapsed_ms}
+            self._anim[piece.id] = record
+
+        state_elapsed = max(0, elapsed_ms - record["started_ms"])
+        frame_index = state_elapsed // meta["frame_ms"]
+
+        if meta["is_loop"]:
+            frame_index %= len(frames)
+        else:
+            # אנימציה חד-פעמית (קפיצה): נעצרת ומחזיקה את הפריים האחרון
+            frame_index = min(frame_index, len(frames) - 1)
 
         return frames[frame_index]
+
+    def forget_piece(self, piece_id: str) -> None:
+        """מנקה את שעון האנימציה של כלי שיצא מהמשחק (נאכל)."""
+        self._anim.pop(piece_id, None)

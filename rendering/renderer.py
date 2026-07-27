@@ -3,7 +3,7 @@ import cv2
 
 from rendering.img import Img
 from rendering.sprite_manager import SpriteManager
-from engine.config import CELL_SIZE, COOLDOWN_BY_KIND, DEFAULT_COOLDOWN
+from engine.config import COOLDOWN_BY_KIND, DEFAULT_COOLDOWN
 from rendering.config import PIECE_SIZE, BOARD_OFFSET_X, BOARD_OFFSET_Y
 # גודל הכלי קצת פחות מגודל המשבצת — נראה יפה יותר ונותן שוליים
 
@@ -16,12 +16,19 @@ class Renderer:
     - מצייר טקסט של מצב המשחק
     """
 
-    def __init__(self, sprite_manager: SpriteManager, board_path: str):
+    def __init__(self, sprite_manager: SpriteManager, board_path: str, effects=None):
         """
         sprite_manager - אובייקט SpriteManager שכבר טען את כל הספריטים
         board_path     - נתיב לתמונת הלוח הריק (board.png)
+        effects        - אובייקט Effects לחישוב קשת הקפיצה. אם לא הועבר,
+                         נוצר אחד משלנו כדי שהרנדרר יישאר שמיש לבדו.
         """
         self._sprite_manager = sprite_manager
+
+        if effects is None:
+            from client.effects import Effects
+            effects = Effects()
+        self._effects = effects
 
         # טוענים את תמונת הלוח הריק פעם אחת לזיכרון כ-numpy array גולמי
         # נשמור אותה כ-numpy array (לא Img) כדי שנוכל לעשות .copy() מהיר
@@ -130,26 +137,16 @@ class Renderer:
                 # הנוסחה: 4 * t * (1-t) נותנת פרבולה 0→1→0
                 # המיינוס מוריד את הכלי מעלה (row קטן יותר = גבוה יותר על המסך)
                 t = state.get("jump_fraction", 0.0)
-                parabola = 4.0 * t * (1.0 - t)          # 0 → 1 → 0
-                max_height_rows = 0.9                     # גובה מקסימלי ביחידות שורות
-                jump_row_offset = -parabola * max_height_rows
+                jump_row_offset = self._effects.jump_row_offset(t)
 
                 frame = self._sprite_manager.get_frame(
                     piece, elapsed_ms, is_moving=False, is_jump=True
                 )
                 self._draw_piece_at(canvas, frame, row + jump_row_offset, col)
 
-        # שלב 5: טקסט מצב המשחק
-        if snapshot.game_over:
-            # מציגים בגדול במרכז הלוח
-            canvas.put_text(
-                f"WINNER: {snapshot.winner.upper()}",
-                x=80,
-                y=420,
-                font_size=2.0,
-                color=(0, 255, 0, 255),
-                thickness=4
-            )
+        # הערה: טקסט "WINNER" שהיה כאן עבר ל-Cv2Display._draw_game_over.
+        # לפי התרשים הרנדרר מצייר לוח וכלים בלבד ("renders board & pieces"),
+        # וכל שכבת ה-HUD, הפאנלים והשגיאות שייכת ל-Display shell.
 
         return canvas
 

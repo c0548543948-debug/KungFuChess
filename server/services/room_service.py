@@ -1,41 +1,31 @@
-from server.db.room_repository import create_room, get_room, join_room, delete_room
+"""
+שכבת תאימות בלבד — הוחלפה ב-GameManager.
 
-_next_room_id = 1
+ניהול החדרים עבר ל-server/services/game_manager.py, שם המצב יושב בתוך
+מופע של מחלקה במקום במשתני מודול. הקובץ הזה נשאר כדי שקוד ישן שמייבא
+אותו ימשיך לעבוד, והוא מאציל הכול ל-manager — כך אין שני מקורות אמת.
+
+לקוד חדש: השתמשי ישירות ב-
+    from server.services.game_manager import manager
+"""
+from server.services.game_manager import manager
 
 
 def create_new_room(username: str) -> dict:
-    """יוצר חדר חדש ומחזיר את פרטיו."""
-    global _next_room_id
-    room_id = str(_next_room_id)
-    _next_room_id += 1
-    create_room(room_id, username)
-    return get_room(room_id)
+    return manager.create_room(username)
 
 
 def join_existing_room(room_id: str, username: str) -> dict | None:
-    """
-    מצטרף לחדר קיים.
-    מחזיר פרטי החדר אם הצליח, None אם החדר לא קיים.
-    """
-    return join_room(room_id, username)
+    return manager.join_room(room_id, username)
 
 
 def get_room_by_id(room_id: str) -> dict | None:
-    """מחזיר פרטי חדר לפי ID, או None אם לא קיים."""
-    return get_room(room_id)
+    return manager.get_room(room_id)
 
 
 def close_room(room_id: str) -> None:
-    """סוגר חדר בסוף משחק."""
-    delete_room(room_id)
+    manager.remove_room(room_id)
+
 
 def create_match_room(white: str, black: str) -> dict:
-    """
-    יוצר חדר עבור שני שחקנים שמצא המאצ'מייקינג.
-    """
-    global _next_room_id
-    room_id = str(_next_room_id)
-    _next_room_id += 1
-    create_room(room_id, white)
-    join_room(room_id, black)
-    return get_room(room_id)
+    return manager.create_match_room(white, black)

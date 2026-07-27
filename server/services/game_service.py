@@ -1,4 +1,5 @@
 import csv
+import logging
 import time
 from engine.io_utils.board_parser import BoardParser
 from engine.model.game_state import GameState
@@ -28,6 +29,13 @@ MAX_CATCHUP_TICKS = 5
 
 # המרה מאות לאינדקס עמודה
 COL_FROM_LETTER = {letter: i for i, letter in enumerate("abcdefgh")}
+
+# פענוח קידומת הפקודה WQe2e5 (שקופית 2): צבע + סוג כלי
+COLOR_FROM_LETTER = {"W": "white", "B": "black"}
+KIND_FROM_LETTER = {"K": "king", "Q": "queen", "R": "rook",
+                    "B": "bishop", "N": "knight", "P": "pawn"}
+
+_log = logging.getLogger("game_service")
 
 
 def _load_initial_board() -> str:
@@ -108,35 +116,94 @@ def _parse_pos(pos_str: str) -> Position:
     return Position(row, col)
 
 
-def handle_move(room_id: str, command: str) -> dict:
+def _split_command(command: str, is_jump: bool) -> tuple[str | None, str | None, str]:
+    """
+    מפריד פקודה לקידומת (צבע+סוג) ולחלק המיקומים, לפי שקופית 2.
+
+        תזוזה:  "WQe2e5"  ->  ("white", "queen", "e2e5")
+        קפיצה:  "WQe2"    ->  ("white", "queen", "e2")
+
+    תומך גם בפורמט הישן בלי קידומת ("e2e5" / "e2"), כדי שלקוח שלא עודכן
+    לא יישבר. אין עמימות: תזוזה היא 6 תווים עם קידומת מול 4 בלעדיה,
+    וקפיצה 4 מול 2 — וממילא הן מגיעות בסוגי הודעה נפרדים.
+
+    שימי לב שהצבע כאן הוא *הצהרה של הלקוח* ולא מקור סמכות. הוא משמש
+    לזיהוי חוסר סנכרון ולתיעוד בלבד; אכיפת בעלות נעשית מהזהות המאומתת.
+    """
+    expected_with_prefix = 4 if is_jump else 6
+
+    if len(command) == expected_with_prefix:
+        color = COLOR_FROM_LETTER.get(command[0].upper())
+        kind = KIND_FROM_LETTER.get(command[1].upper())
+        return color, kind, command[2:]
+
+    return None, None, command
+
+
+def _check_desync(engine, source: Position,
+                  claimed_color: str | None, claimed_kind: str | None) -> None:
+    """
+    משווה את מה שהלקוח הצהיר למה שבאמת עומד על הלוח.
+    לא דוחה את המהלך — הלוח בשרת הוא הסמכות, והלקוח פשוט מדווח מה הוא
+    חשב שהוא רואה. אי-התאמה מעידה על תצוגה מיושנת אצלו, וזה שווה תיעוד.
+    """
+    if claimed_color is None and claimed_kind is None:
+        return
+    try:
+        piece = engine._state.board.get_piece_at(source)
+    except ValueError:
+        return
+    if piece is None:
+        _log.warning("חוסר סנכרון: הלקוח שלח מהלך מ-%s אך המשבצת ריקה", source)
+        return
+    if (claimed_color and piece.color != claimed_color) or \
+       (claimed_kind and piece.kind != claimed_kind):
+        _log.warning("חוסר סנכרון ב-%s: הלקוח הצהיר %s %s, על הלוח %s %s",
+                     source, claimed_color, claimed_kind, piece.color, piece.kind)
+
+
+def handle_move(room_id: str, command: str, actor_color: str | None = None) -> dict:
     """
     מטפל בפקודת תזוזה.
-    command = "e2e5" — מקור + יעד
+    command     = "WQe2e5" (או "e2e5" בפורמט הישן)
+    actor_color = הצבע של השחקן ששלח, כפי שנגזר מהזהות המאומתת בשרת.
+                  None מדלג על בדיקת בעלות (לשימוש בטסטים ובכלים פנימיים).
     """
     engine = _games.get(room_id)
     if engine is None:
         return {"IS_ACCEPTED": False, "REASON": "GAME_NOT_FOUND"}
 
-    source = _parse_pos(command[:2])
-    target = _parse_pos(command[2:])
+    color, kind, positions = _split_command(command, is_jump=False)
+    if len(positions) != 4:
+        return {"IS_ACCEPTED": False, "REASON": "BAD_COMMAND"}
+
+    source = _parse_pos(positions[:2])
+    target = _parse_pos(positions[2:])
+    _check_desync(engine, source, color, kind)
+
     # הערה: כאן היה קודם איפוס _last_update בקבלת מהלך. עם ה-accumulator
     # האיפוס הזה מזיק — הוא מוחק את הזמן שנצבר מאז הטיק האחרון, בדיוק
     # אותו איבוד זמן שהתיקון בא למנוע. הצבירה מטפלת בזה נכון מעצמה.
-    return engine.move_request(source, target)
+    return engine.move_request(source, target, actor_color=actor_color)
 
 
-def handle_jump(room_id: str, command: str) -> dict:
+def handle_jump(room_id: str, command: str, actor_color: str | None = None) -> dict:
     """
     מטפל בפקודת קפיצה.
-    command = "a1" — מיקום בלבד
+    command = "WQe2" (או "e2" בפורמט הישן)
     """
     engine = _games.get(room_id)
     if engine is None:
         return {"IS_ACCEPTED": False, "REASON": "GAME_NOT_FOUND"}
 
-    pos = _parse_pos(command)
+    color, kind, positions = _split_command(command, is_jump=True)
+    if len(positions) != 2:
+        return {"IS_ACCEPTED": False, "REASON": "BAD_COMMAND"}
+
+    pos = _parse_pos(positions)
+    _check_desync(engine, pos, color, kind)
     # כמו ב-handle_move: אין לאפס את _last_update, זה מוחק זמן שנצבר.
-    return engine.jump_request(pos)
+    return engine.jump_request(pos, actor_color=actor_color)
 
 
 def get_snapshot(room_id: str):

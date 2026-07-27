@@ -8,3 +8,7 @@ venv/
 Lib/
 Scripts/
 
+# לוגי ריצה (server/bus/subscribers.py ו-client/client_log.py)
+server/logs/
+client/logs/
+

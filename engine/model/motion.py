@@ -1,7 +1,7 @@
 from __future__ import annotations
 from engine.model.position import Position
 from engine.model.piece import Piece
-from engine.config import STEP_DURATION_MS
+from engine.config import STEP_DURATION_MS, JUMP_DURATION_MS
 
 class Motion:
     def __init__(self, piece: Piece, target: Position, is_jump: bool = False):
@@ -12,7 +12,8 @@ class Motion:
 
         self.steps: list[Position] = self._calculate_steps_path()
         self.total_steps: int = len(self.steps) - 1
-        self.step_duration_ms: int = STEP_DURATION_MS
+        # קפיצה מהירה פי 2 מהליכה — כך מוגדר ב-assets (3.0 מול 1.5 משבצות/שנייה).
+        self.step_duration_ms: int = JUMP_DURATION_MS if is_jump else STEP_DURATION_MS
 
         # קפיצה במקום (source == target): משך של צעד אחד באוויר
         if is_jump and self.total_steps == 0:
