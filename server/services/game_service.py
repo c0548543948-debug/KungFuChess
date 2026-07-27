@@ -49,7 +49,7 @@ def advance_game(room_id: str) -> tuple[list, bool]:
 
     motions_before = len(engine._arbiter._active_motions)
     now = time.time()
-    delta_ms = int((now - _last_update[room_id]) * 1000)
+    delta_ms = min(int((now - _last_update[room_id]) * 1000), 16)  # מגביל ל-16ms — מסונכרן עם קצב ה-game_loop
     _last_update[room_id] = now
     captured_kings = engine.wait(delta_ms)
     motions_after = len(engine._arbiter._active_motions)
@@ -79,7 +79,10 @@ def handle_move(room_id: str, command: str) -> dict:
 
     source = _parse_pos(command[:2])
     target = _parse_pos(command[2:])
-    return engine.move_request(source, target)
+    result = engine.move_request(source, target)
+    if result["IS_ACCEPTED"]:
+        _last_update[room_id] = time.time()  # מאפס את הטיימר כדי למנוע קפיצת זמן בgame_loop
+    return result
 
 
 def handle_jump(room_id: str, command: str) -> dict:
@@ -92,7 +95,10 @@ def handle_jump(room_id: str, command: str) -> dict:
         return {"IS_ACCEPTED": False, "REASON": "GAME_NOT_FOUND"}
 
     pos = _parse_pos(command)
-    return engine.jump_request(pos)
+    result = engine.jump_request(pos)
+    if result["IS_ACCEPTED"]:
+        _last_update[room_id] = time.time()
+    return result
 
 
 def get_snapshot(room_id: str):

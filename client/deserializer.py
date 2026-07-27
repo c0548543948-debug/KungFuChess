@@ -79,17 +79,45 @@ def build_motion_states(motion_events: list, current_time_ms: int, snapshot) -> 
     states = []
     still_active = []
 
+    HOLD_TIMEOUT_MS = 500  # מקסימום זמן המתנה לsnapshot — על אותה מכונה מגיע תוך <50ms
+
     for event in motion_events:
-        # בדיקה אם התנועה הסתיימה
         elapsed = current_time_ms - event["start_time_ms"]
-        if elapsed >= event["duration_ms"]:
-            continue  # פג תוקפה — לא מוסיפים
-
-        still_active.append(event)
-
         is_jump = event.get("is_jump", False)
         piece = snapshot.board.get_piece_by_id(event["piece_id"])
 
+        if elapsed >= event["duration_ms"]:
+            if is_jump or "to_row" not in event:
+                # קפיצה: אין יעד מוגדר — פג תוקף אחרי 500ms נוספים
+                if elapsed >= event["duration_ms"] + 500:
+                    continue
+                row = float(event["row"])
+                col = float(event["col"])
+            else:
+                # תנועה רגילה: ממתינים עד שה-snapshot מאשר הגעה ליעד
+                at_target = (
+                    piece is not None
+                    and piece.cell.row == event["to_row"]
+                    and piece.cell.col == event["to_col"]
+                )
+                if at_target or elapsed >= event["duration_ms"] + HOLD_TIMEOUT_MS:
+                    continue  # snapshot אישר / timeout — פג תוקף
+                # מחזיקים ביעד עד שה-snapshot יגיע
+                row = float(event["to_row"])
+                col = float(event["to_col"])
+
+            still_active.append(event)
+            states.append({
+                "piece": piece,
+                "row": row,
+                "col": col,
+                "is_jump": is_jump,
+                "jump_fraction": 0.0,
+                "is_held": True  # כלי ביעד אבל מחכה לsnapshot — לא לנגן אנימציית הליכה
+            })
+            continue
+
+        # תנועה עדיין פעילה — אינטרפולציה רגילה
         if is_jump:
             row = float(event["row"])
             col = float(event["col"])
@@ -105,6 +133,7 @@ def build_motion_states(motion_events: list, current_time_ms: int, snapshot) -> 
             )
             jump_fraction = 0.0
 
+        still_active.append(event)
         states.append({
             "piece": piece,
             "row": row,

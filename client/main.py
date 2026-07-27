@@ -19,9 +19,10 @@ _game_started = False
 _login_ok = False
 _login_rating = 1200
 _snapshot_received_at_ms = 0
+_cooldown_deadlines: dict[str, int] = {}  # piece_id → זמן Unix (ms) שבו ה-cooldown אמור להסתיים
 
 def on_server_message(data: dict):
-    global current_snapshot, active_motions, _game_started, _login_ok, _login_rating, _motion_events, _snapshot_received_at_ms
+    global current_snapshot, active_motions, _game_started, _login_ok, _login_rating, _motion_events, _snapshot_received_at_ms, _cooldown_deadlines
     print(f"[CLIENT] קיבלתי: {data}")
 
     msg_type = data.get("type")
@@ -36,8 +37,24 @@ def on_server_message(data: dict):
         sys.exit(1)
 
     elif msg_type == "snapshot":
-        current_snapshot = deserialize_snapshot(data["snapshot"])
-        _snapshot_received_at_ms = int(time.time() * 1000)
+        recv_ms = int(time.time() * 1000)
+        snapshot_data = data["snapshot"]
+        # מחשבים deadline לכל כלי
+        # לוגיק: אם הcooldown כבר פג (existing <= now) — תמיד מקבלים את הערך החדש
+        #         אם הcooldown עדיין פעיל — רק מקטינים (מונע דריפט של game-time)
+        for p in snapshot_data.get("pieces", []):
+            pid = p["id"]
+            new_deadline = recv_ms + p["cooldown"]
+            existing = _cooldown_deadlines.get(pid, 0)
+            if existing <= recv_ms:
+                # cooldown לא היה פעיל — מקבלים את הערך החדש (כולל התחלת cooldown חדש)
+                _cooldown_deadlines[pid] = new_deadline
+            elif new_deadline < existing:
+                # cooldown פעיל, snapshot מראה פחות זמן שנשאר — מקטינים
+                _cooldown_deadlines[pid] = new_deadline
+            # else: snapshot מראה יותר (game-time drift) — מתעלמים
+        current_snapshot = deserialize_snapshot(snapshot_data)
+        _snapshot_received_at_ms = recv_ms
 
     elif msg_type == "motion":
         _motion_events.append(data["motion"])
@@ -107,7 +124,11 @@ def main():
             _motion_events, current_time_ms, current_snapshot
         )
 
-        elapsed_since_snapshot = current_time_ms - _snapshot_received_at_ms
+        # מעדכנים cooldown_remaining לכל כלי לפי deadline אמיתי
+        # (מונע איפוס מעלה כשsnapshot חדש מגיע בגלל כלי אחר)
+        for piece in current_snapshot.board.get_all_pieces():
+            deadline = _cooldown_deadlines.get(piece.id, 0)
+            piece.cooldown_remaining = max(0, deadline - current_time_ms)
 
         selected_pos = controller.selected_position
         canvas = renderer.render(
@@ -115,7 +136,7 @@ def main():
             active_motions,
             current_time_ms,
             selected_pos=selected_pos,
-            elapsed_since_snapshot_ms=elapsed_since_snapshot
+            elapsed_since_snapshot_ms=0  # cooldown כבר מחושב ישירות ב-piece.cooldown_remaining
         )
 
         cv2.imshow(WINDOW_NAME, canvas.img)

@@ -96,7 +96,8 @@ class Renderer:
                 row      = info["row"]
                 col      = info["col"]
                 is_jump  = info["is_jump"]
-                is_moving = not is_jump  # קפיצה היא לא "הליכה"
+                is_held  = info.get("is_held", False)
+                is_moving = not is_jump and not is_held  # כלי מוחזק ביעד → לא לנגן הליכה
             else:
                 # הכלי דומם — משתמשים במיקום הלוגי שלו (מספר שלם)
                 row      = float(piece.cell.row)
