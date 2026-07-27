@@ -40,10 +40,19 @@ class GameEngine:
         self._arbiter.start_jump_motion(self._state.board, source)
         return {"IS_ACCEPTED": True, "REASON": "OK"}
 
-    def wait(self, ms: int) -> None:
+    def wait(self, ms: int) -> list[str]:
+        """
+        מקדם את זמן המשחק ב-ms מילישניות.
+        מחזיר את רשימת צבעי המלכים שנאכלו בפרק הזמן הזה (בדרך כלל ריקה).
+
+        חשוב: קודם לכן הפונקציה לא החזירה דבר, ולכן captured_kings ב-game_service
+        היה תמיד None — מה שגרם לכך שאירוע GAME_OVER לא נורה מעולם,
+        הדירוגים לא עודכנו והחדר לא נסגר בסוף משחק.
+        """
         captured_kings = self._arbiter.advance_time(ms, self._state.board)
         for color in captured_kings:
             self.notify_king_captured(color)
+        return captured_kings
 
     def notify_king_captured(self, loser_color: str) -> None:
         self._state.game_over = True

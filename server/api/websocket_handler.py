@@ -1,3 +1,4 @@
+import json
 import time
 from fastapi import WebSocket
 from server.bus.event_bus import bus
@@ -18,15 +19,24 @@ async def send(ws: WebSocket, data: dict):
 
 
 async def broadcast_to_room(room_id: str, data: dict):
+    """
+    שולח הודעה זהה לכל מי שנמצא בחדר.
+
+    ws.send_json מריץ json.dumps מחדש עבור כל נמען. כשהשידור היה נדיר
+    זה לא הורגש, אבל עכשיו יש snapshot כל 100ms — ועם צופים בחדר זו
+    סריאליזציה חוזרת של אותו מבנה שוב ושוב. מסרלזים פעם אחת ושולחים טקסט.
+    """
     room = room_service.get_room_by_id(room_id)
     if not room:
         return
+
+    payload = json.dumps(data)
     players = [room["white"], room["black"]] + room["viewers"]
     for username in players:
         if username:
             ws = _connections.get(username)
             if ws:
-                await send(ws, data)
+                await ws.send_text(payload)
 
 
 async def handler(ws: WebSocket):
@@ -157,7 +167,9 @@ async def handle_move(ws: WebSocket, username: str, room_id: str, data: dict):
                 to_row=motion["end_row"],
                 to_col=motion["end_col"],
                 start_time_ms=motion["start_time_ms"],
-                duration_ms=motion["duration_ms"]
+                duration_ms=motion["duration_ms"],
+                piece_kind=motion["piece_kind"],
+                piece_color=motion["piece_color"]
             )
             await broadcast_to_room(actual_room_id, {"type": "motion", "motion": event.model_dump()})
         bus.publish(GameEvent.MOVE_MADE, {"username": username, "room_id": actual_room_id, "command": req.command})
@@ -178,7 +190,19 @@ async def handle_jump(ws: WebSocket, username: str, room_id: str, data: dict):
                 row=motion["start_row"],
                 col=motion["start_col"],
                 start_time_ms=motion["start_time_ms"],
-                duration_ms=motion["duration_ms"]
+                duration_ms=motion["duration_ms"],
+                piece_kind=motion["piece_kind"],
+                piece_color=motion["piece_color"]
             )
             await broadcast_to_room(actual_room_id, {"type": "motion", "motion": event.model_dump()})
+
+            # קפיצה מסירה את הכלי מהלוח, ולכן זהו שינוי לוח אמיתי.
+            # משדרים snapshot מיד ולא ממתינים לתור השידור הבא, כדי שהלקוח
+            # יידע תוך פחות ממילישנייה שהכלי באוויר ויתחיל לצייר את הקשת.
+            snapshot = game_service.get_snapshot(actual_room_id)
+            if snapshot:
+                await broadcast_to_room(actual_room_id, {
+                    "type": "snapshot",
+                    "snapshot": serialize_snapshot(snapshot)
+                })
         bus.publish(GameEvent.JUMP_MADE, {"username": username, "room_id": actual_room_id, "command": req.command})

@@ -1,4 +1,6 @@
 import time
+import traceback
+
 import cv2
 
 from client.shell_login import login, show_menu
@@ -19,10 +21,10 @@ _game_started = False
 _login_ok = False
 _login_rating = 1200
 _snapshot_received_at_ms = 0
-_cooldown_deadlines: dict[str, int] = {}  # piece_id → זמן Unix (ms) שבו ה-cooldown אמור להסתיים
+
 
 def on_server_message(data: dict):
-    global current_snapshot, active_motions, _game_started, _login_ok, _login_rating, _motion_events, _snapshot_received_at_ms, _cooldown_deadlines
+    global current_snapshot, active_motions, _game_started, _login_ok, _login_rating, _motion_events, _snapshot_received_at_ms
     print(f"[CLIENT] קיבלתי: {data}")
 
     msg_type = data.get("type")
@@ -37,24 +39,14 @@ def on_server_message(data: dict):
         sys.exit(1)
 
     elif msg_type == "snapshot":
-        recv_ms = int(time.time() * 1000)
-        snapshot_data = data["snapshot"]
-        # מחשבים deadline לכל כלי
-        # לוגיק: אם הcooldown כבר פג (existing <= now) — תמיד מקבלים את הערך החדש
-        #         אם הcooldown עדיין פעיל — רק מקטינים (מונע דריפט של game-time)
-        for p in snapshot_data.get("pieces", []):
-            pid = p["id"]
-            new_deadline = recv_ms + p["cooldown"]
-            existing = _cooldown_deadlines.get(pid, 0)
-            if existing <= recv_ms:
-                # cooldown לא היה פעיל — מקבלים את הערך החדש (כולל התחלת cooldown חדש)
-                _cooldown_deadlines[pid] = new_deadline
-            elif new_deadline < existing:
-                # cooldown פעיל, snapshot מראה פחות זמן שנשאר — מקטינים
-                _cooldown_deadlines[pid] = new_deadline
-            # else: snapshot מראה יותר (game-time drift) — מתעלמים
-        current_snapshot = deserialize_snapshot(snapshot_data)
-        _snapshot_received_at_ms = recv_ms
+        # קודם לכן היה כאן מנגנון _cooldown_deadlines שלם, עם לוגיקה של
+        # "אם ה-cooldown פעיל — רק מקטינים, לעולם לא מגדילים". הוא נועד לפצות
+        # על כך שה-snapshot הגיע רק בסוף תנועה, ולכן ערכי ה-cooldown שבו
+        # היו מיושנים וסחפו מול שעון הקיר.
+        # עם השידור הרציף ב-10Hz הערך מהשרת מעודכן תמיד לכל היותר ב-100ms,
+        # ולכן פשוט לוקחים אותו כמו שהוא ומחסירים את הזמן שחלף מאז הקבלה.
+        current_snapshot = deserialize_snapshot(data["snapshot"])
+        _snapshot_received_at_ms = int(time.time() * 1000)
 
     elif msg_type == "motion":
         _motion_events.append(data["motion"])
@@ -114,32 +106,41 @@ def main():
 
     # --- שלב 6: לולאת 16ms ---
     while True:
-        if current_snapshot is None:
-            cv2.waitKey(16)
-            continue
+        # ציור פריים בודד עטוף ב-try: תקלה בפריים אחד מדפיסה traceback
+        # וממשיכה, במקום להפיל את main() ולסגור את החלון.
+        # טיפול המקשים נשאר מחוץ ל-try כדי ש-ESC וסגירת החלון יעבדו
+        # גם אם הציור נכשל שוב ושוב.
+        # שווה להסיר את העטיפה בסוף הפיתוח — היא נוחה, אבל גם מסתירה תקלות.
+        try:
+            if current_snapshot is None:
+                cv2.waitKey(16)
+                continue
 
-        current_time_ms = int(time.time() * 1000)
+            current_time_ms = int(time.time() * 1000)
 
-        active_motions, _motion_events = build_motion_states(
-            _motion_events, current_time_ms, current_snapshot
-        )
+            active_motions, _motion_events = build_motion_states(
+                _motion_events, current_time_ms, current_snapshot
+            )
 
-        # מעדכנים cooldown_remaining לכל כלי לפי deadline אמיתי
-        # (מונע איפוס מעלה כשsnapshot חדש מגיע בגלל כלי אחר)
-        for piece in current_snapshot.board.get_all_pieces():
-            deadline = _cooldown_deadlines.get(piece.id, 0)
-            piece.cooldown_remaining = max(0, deadline - current_time_ms)
+            # ה-cooldown מגיע מהשרת ב-snapshot אחת ל-100ms. כדי שהמד יירד
+            # ברציפות ולא בקפיצות של 100ms, מעבירים לרנדרר את הזמן שחלף
+            # מאז קבלת ה-snapshot; _draw_cooldown_overlay מחסיר אותו בעצמו.
+            elapsed_since_snapshot_ms = max(0, current_time_ms - _snapshot_received_at_ms)
 
-        selected_pos = controller.selected_position
-        canvas = renderer.render(
-            current_snapshot,
-            active_motions,
-            current_time_ms,
-            selected_pos=selected_pos,
-            elapsed_since_snapshot_ms=0  # cooldown כבר מחושב ישירות ב-piece.cooldown_remaining
-        )
+            selected_pos = controller.selected_position
+            canvas = renderer.render(
+                current_snapshot,
+                active_motions,
+                current_time_ms,
+                selected_pos=selected_pos,
+                elapsed_since_snapshot_ms=elapsed_since_snapshot_ms
+            )
 
-        cv2.imshow(WINDOW_NAME, canvas.img)
+            cv2.imshow(WINDOW_NAME, canvas.img)
+
+        except Exception:
+            print("[CLIENT] שגיאה בציור פריים — ממשיכים:")
+            traceback.print_exc()
 
         key = cv2.waitKey(16) & 0xFF
         if key == 27:

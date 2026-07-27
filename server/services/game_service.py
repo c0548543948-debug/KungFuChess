@@ -14,6 +14,18 @@ _games: dict[str, GameEngine] = {}
 # שעון לכל משחק: room_id → זמן עדכון אחרון
 _last_update: dict[str, float] = {}
 
+# חוב זמן שטרם סומלץ, במילישניות: room_id → שארית
+# זהו הלב של תיקון הסחיפה — ראה advance_game.
+_accumulator: dict[str, float] = {}
+
+# גודל צעד סימולציה קבוע. צעד קבוע הופך את בדיקת ההתנגשויות בארביטר
+# לדטרמיניסטית, בניגוד ל-delta משתנה שתלוי בעומס המכונה.
+TICK_MS = 16
+
+# תקרת טיקים להשלמה בסיבוב אחד. בלעדיה, מכונה שנחנקת תיכנס ל-spiral of death:
+# ככל שהיא מפגרת יותר כך היא מריצה יותר טיקים, מה שמאט אותה עוד.
+MAX_CATCHUP_TICKS = 5
+
 # המרה מאות לאינדקס עמודה
 COL_FROM_LETTER = {letter: i for i, letter in enumerate("abcdefgh")}
 
@@ -40,18 +52,46 @@ def create_game(room_id: str) -> None:
     arbiter = RealTimeArbiter()
     _games[room_id] = GameEngine(state, arbiter)
     _last_update[room_id] = time.time()
+    _accumulator[room_id] = 0.0
 
 
 def advance_game(room_id: str) -> tuple[list, bool]:
+    """
+    מקדם את הסימולציה של חדר אחד בצעדים קבועים, לפי הזמן שחלף באמת.
+
+    הגרסה הקודמת חישבה delta_ms = min(int((now - last) * 1000), 16) וקבעה
+    _last_update = now. כלומר: אם סיבוב הלולאה ארך 25ms, הסימולציה התקדמה
+    16ms בלבד ו-9 המילישניות הנותרות נמחקו לנצח. מכיוון ש-asyncio.sleep(0.016)
+    הוא רצפה ולא קצב מדויק, ומעליה נערמים שכפול הלוח, הסריאליזציה ושליחת
+    ה-WebSocket — הסיבוב תמיד ארוך מ-16ms, ולכן שעון המשחק רץ לאט משעון הקיר.
+    הלקוח, שמבצע אינטרפולציה מול time.time() בקצב מלא, הקדים את השרת,
+    הגיע ליעד מוקדם מדי, ואז "קפץ אחורה" כשה-snapshot האמיתי הגיע.
+
+    כאן השארית נשמרת ב-_accumulator במקום להימחק, וטיקים שלמים מורצים כל עוד
+    יש חוב. כך זמן הסימולציה מתלכד עם זמן הקיר לאורך זמן.
+    """
     engine = _games.get(room_id)
     if engine is None:
         return [], False
 
     motions_before = len(engine._arbiter._active_motions)
+
     now = time.time()
-    delta_ms = min(int((now - _last_update[room_id]) * 1000), 16)  # מגביל ל-16ms — מסונכרן עם קצב ה-game_loop
+    _accumulator[room_id] = _accumulator.get(room_id, 0.0) + (now - _last_update[room_id]) * 1000.0
     _last_update[room_id] = now
-    captured_kings = engine.wait(delta_ms)
+
+    captured_kings: list = []
+    ticks = 0
+    while _accumulator[room_id] >= TICK_MS and ticks < MAX_CATCHUP_TICKS:
+        captured_kings.extend(engine.wait(TICK_MS))
+        _accumulator[room_id] -= TICK_MS
+        ticks += 1
+
+    # פיגור חריג (המכונה נתקעה, המחשב יצא משינה): מוותרים על יתרת החוב
+    # במקום לנסות להשלים אותה ולהיתקע בלולאת השלמה אינסופית.
+    if ticks == MAX_CATCHUP_TICKS:
+        _accumulator[room_id] = 0.0
+
     motions_after = len(engine._arbiter._active_motions)
 
     board_changed = bool(captured_kings) or motions_after < motions_before
@@ -79,10 +119,10 @@ def handle_move(room_id: str, command: str) -> dict:
 
     source = _parse_pos(command[:2])
     target = _parse_pos(command[2:])
-    result = engine.move_request(source, target)
-    if result["IS_ACCEPTED"]:
-        _last_update[room_id] = time.time()  # מאפס את הטיימר כדי למנוע קפיצת זמן בgame_loop
-    return result
+    # הערה: כאן היה קודם איפוס _last_update בקבלת מהלך. עם ה-accumulator
+    # האיפוס הזה מזיק — הוא מוחק את הזמן שנצבר מאז הטיק האחרון, בדיוק
+    # אותו איבוד זמן שהתיקון בא למנוע. הצבירה מטפלת בזה נכון מעצמה.
+    return engine.move_request(source, target)
 
 
 def handle_jump(room_id: str, command: str) -> dict:
@@ -95,10 +135,8 @@ def handle_jump(room_id: str, command: str) -> dict:
         return {"IS_ACCEPTED": False, "REASON": "GAME_NOT_FOUND"}
 
     pos = _parse_pos(command)
-    result = engine.jump_request(pos)
-    if result["IS_ACCEPTED"]:
-        _last_update[room_id] = time.time()
-    return result
+    # כמו ב-handle_move: אין לאפס את _last_update, זה מוחק זמן שנצבר.
+    return engine.jump_request(pos)
 
 
 def get_snapshot(room_id: str):
@@ -121,6 +159,7 @@ def end_game(room_id: str) -> None:
     """מסיר משחק מהזיכרון בסוף המשחק."""
     _games.pop(room_id, None)
     _last_update.pop(room_id, None)
+    _accumulator.pop(room_id, None)
 
 def get_last_motion_metadata(room_id: str, start_time_ms: int) -> dict | None:
     engine = _games.get(room_id)

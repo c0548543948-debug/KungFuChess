@@ -75,6 +75,33 @@ def deserialize_snapshot(data: dict) -> SnapshotView:
     return SnapshotView.model_validate(data)
 
 
+def _piece_from_event(event: dict) -> PieceView | None:
+    """
+    בונה ייצוג זמני של כלי מתוך אירוע תנועה, לשימוש כשהכלי לא נמצא ב-snapshot.
+
+    נחוץ בעיקר לקפיצה: השרת מסיר את הכלי מהלוח למשך הקפיצה, ולכן הלקוח
+    צריך מקור חלופי ל-kind ו-color כדי לבחור את הספרייט הנכון.
+    מחזיר None אם השרת לא צירף את הפרטים (למשל אירוע מגרסה ישנה).
+    """
+    kind = event.get("piece_kind")
+    color = event.get("piece_color")
+    if not kind or not color:
+        return None
+
+    # בקפיצה יש row/col; בתנועה רגילה המיקום ההתחלתי הוא from_row/from_col.
+    row = event.get("row", event.get("from_row", 0))
+    col = event.get("col", event.get("from_col", 0))
+
+    return PieceView.model_validate({
+        "id": event["piece_id"],
+        "kind": kind,
+        "color": color,
+        "row": row,
+        "col": col,
+        "cooldown": 0,
+    })
+
+
 def build_motion_states(motion_events: list, current_time_ms: int, snapshot) -> tuple[list, list]:
     states = []
     still_active = []
@@ -85,6 +112,23 @@ def build_motion_states(motion_events: list, current_time_ms: int, snapshot) -> 
         elapsed = current_time_ms - event["start_time_ms"]
         is_jump = event.get("is_jump", False)
         piece = snapshot.board.get_piece_by_id(event["piece_id"])
+
+        if piece is None:
+            # הכלי לא נמצא ב-snapshot. המקרה השכיח הוא קפיצה: השרת מסיר את
+            # הכלי מהלוח ב-start_jump_motion, ולכן כל עוד הוא באוויר הוא פשוט
+            # לא קיים ב-snapshot. הרנדרר ניגש ל-state["piece"].id ולכן None
+            # היה מפיל אותו ב-AttributeError.
+            #
+            # אם השרת שלח לנו את סוג וצבע הכלי, אפשר לבנות ייצוג זמני ולצייר
+            # אותו באוויר — זה מה שמאפשר לקשת הקפיצה להיראות בכלל.
+            piece = _piece_from_event(event)
+            if piece is None:
+                # אין מספיק מידע לצייר (אירוע ישן, או כלי שנאכל).
+                # שומרים את האירוע פעיל למקרה שהכלי יחזור ב-snapshot הבא,
+                # וזורקים אותו אחרי שפג תוקפו כדי שלא יצטבר לנצח.
+                if elapsed < event["duration_ms"] + HOLD_TIMEOUT_MS:
+                    still_active.append(event)
+                continue
 
         if elapsed >= event["duration_ms"]:
             if is_jump or "to_row" not in event:

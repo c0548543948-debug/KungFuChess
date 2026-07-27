@@ -1,4 +1,5 @@
 import asyncio
+import time
 from fastapi import FastAPI, WebSocket
 from server.db.database import init_db
 from server.api.websocket_handler import handler, broadcast_to_room
@@ -8,6 +9,15 @@ from server.services import elo_service, game_service, room_service
 from server.serializer import serialize_snapshot
 
 app = FastAPI()
+
+# קצב שידור המצב ללקוחות, בשניות. מנותק בכוונה מקצב הטיק של הסימולציה:
+# דיוק הסימולציה ועלות הרשת הם שני שיקולים נפרדים.
+# הלקוח מבצע אינטרפולציה בין ה-snapshots ומצייר ב-60fps, ולכן הוא לא זקוק
+# לנתונים בכל פריים — רק לנקודות עיגון מספיק צפופות כדי לא לסטות.
+BROADCAST_INTERVAL_SEC = 0.1   # 10Hz
+
+# מתי שודר snapshot לאחרונה בכל חדר: room_id → time.time()
+_last_broadcast: dict[str, float] = {}
 
 
 @app.websocket("/ws")
@@ -38,12 +48,22 @@ def on_player_disconnected(data: dict):
 
 async def game_loop():
     while True:
+        now = time.time()
+
         for room_id in list(game_service._games.keys()):
             captured_kings, board_changed = game_service.advance_game(room_id)
 
-            if board_changed:
+            # שני טריגרים לשידור:
+            #   board_changed — משהו קרה ממש עכשיו (נחיתה, אכילה), משדרים מיד
+            #   due           — עברו 100ms מהשידור האחרון, משדרים בכל מקרה
+            # השידור התקופתי הוא העיקר: קודם לכן, במהלך תנועה ארוכה, הלקוח
+            # לא קיבל שום עדכון וניחש לבד עד הסוף. עכשיו הוא מתוקן 10 פעמים
+            # בשנייה, וכל סטייה נשארת קטנה מ-100ms.
+            due = (now - _last_broadcast.get(room_id, 0.0)) >= BROADCAST_INTERVAL_SEC
+            if board_changed or due:
                 snapshot = game_service.get_snapshot(room_id)
                 if snapshot:
+                    _last_broadcast[room_id] = now
                     await broadcast_to_room(room_id, {
                         "type": "snapshot",
                         "snapshot": serialize_snapshot(snapshot)
@@ -55,6 +75,7 @@ async def game_loop():
                 winner_color = "black" if loser_color == "white" else "white"
                 winner = room["white"] if winner_color == "white" else room["black"]
                 loser = room["black"] if winner_color == "white" else room["white"]
+                _last_broadcast.pop(room_id, None)
                 bus.publish(GameEvent.GAME_OVER, {
                     "winner": winner,
                     "loser": loser,
