@@ -35,6 +35,11 @@ class ClientState:
         self.motion_events: list = []
         self.active_motions: list = []
 
+        # מיפוי piece_id -> kind מה-snapshot האחרון, לזיהוי הכתרות.
+        # מזהי הכלים יציבים לכל אורך המשחק, ולכן שינוי סוג של מזהה קיים
+        # יכול לנבוע רק מהכתרת רגלי.
+        self._piece_kinds: dict = {}
+
         # --- שחקנים וניקוד ---
         self.white_player: str | None = None
         self.black_player: str | None = None
@@ -50,9 +55,52 @@ class ClientState:
     #  עדכונים מהשרת                                                       #
     # ------------------------------------------------------------------ #
 
-    def apply_snapshot(self, snapshot_data: dict) -> None:
+    def apply_snapshot(self, snapshot_data: dict) -> list:
+        """
+        קולט snapshot חדש ומחזיר רשימת אירועים שזוהו מההשוואה לקודם.
+
+        כל אירוע הוא dict עם מפתח "type" שערכו "capture" או "promotion".
+        ה-ClientApp הוא זה שמפרסם אותם ל-bus; כאן רק מזהים.
+        """
+        is_first = self.snapshot is None
+        previous_captured = self.captured_value()
+        previous_kinds = self._piece_kinds
+
         self.snapshot = deserialize_snapshot(snapshot_data)
         self.snapshot_received_at_ms = int(time.time() * 1000)
+        self._piece_kinds = {p.id: p.kind
+                             for p in self.snapshot.board.get_all_pieces()}
+
+        # ב-snapshot הראשון אין למה להשוות. חשוב במיוחד לצופה שנכנס
+        # באמצע משחק: מונה האכילות שלו מתחיל גבוה, ובלי התנאי הזה הוא
+        # היה שומע צליל לכידה ברגע ההצטרפות.
+        if is_first:
+            return []
+
+        return self._detect_events(previous_captured, previous_kinds)
+
+    def _detect_events(self, previous_captured: dict, previous_kinds: dict) -> list:
+        """משווה בין שני snapshots ומחזיר את מה שהשתנה."""
+        events = []
+
+        # --- לכידה: מונה האכילות של השרת עלה ---
+        current_captured = self.captured_value()
+        for color in ("white", "black"):
+            gained = current_captured[color] - previous_captured[color]
+            if gained > 0:
+                events.append({"type": "capture",
+                               "color": color,      # מי אכל
+                               "value": gained})
+
+        # --- הכתרה: כלי שהיה רגלי מופיע כסוג אחר ---
+        for piece in self.snapshot.board.get_all_pieces():
+            if previous_kinds.get(piece.id) == "pawn" and piece.kind != "pawn":
+                events.append({"type": "promotion",
+                               "piece_id": piece.id,
+                               "color": piece.color,
+                               "kind": piece.kind})
+
+        return events
 
     def add_motion(self, event: dict) -> None:
         self.motion_events.append(event)
@@ -97,6 +145,7 @@ class ClientState:
         self.snapshot_received_at_ms = 0
         self.motion_events = []
         self.active_motions = []
+        self._piece_kinds = {}
 
         self.white_player = None
         self.black_player = None

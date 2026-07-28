@@ -13,6 +13,9 @@ import traceback
 
 import cv2
 
+from client.bus import subscribers
+from client.bus.event_bus import client_bus
+from client.bus.events import ClientEvent
 from client.client_log import log_incoming, log_outgoing, notify
 from client.display import Cv2Display
 from client.effects import Effects
@@ -20,6 +23,7 @@ from client.input.board_mapper import BoardMapper
 from client.network.ws_client import WSClient
 from client.room_dialog import show_room_dialog, show_room_created, show_room_error
 from client.shell_login import login, show_menu
+from client.sound_player import SoundPlayer
 from client.state import ClientState
 from client.view_model import ViewModel
 from rendering.renderer import Renderer
@@ -38,6 +42,11 @@ class ClientApp:
         self.display = Cv2Display()
         self.mapper = BoardMapper()
         self.ws = WSClient(on_message=self._on_server_message)
+
+        # הקול: הנגן נרשם ל-bus של הלקוח פעם אחת, וכאן מתחילה
+        # התיבה "effects trigger" מהתרשים.
+        self.sound = SoundPlayer()
+        subscribers.register_all(client_bus, self.sound)
 
         self._renderer: Renderer | None = None
         self._last_click_time = 0.0
@@ -66,6 +75,8 @@ class ClientApp:
         elif msg_type == "room_created":
             state.set_room(data.get("room_id"), "white")
             state.room_ack = True
+            # ההצגה עצמה נעשית ב-run_lobby, בת'רד הראשי — tkinter לא סובל
+            # שנוגעים בו מת'רד הרשת.
 
         elif msg_type == "room_joined":
             state.set_room(data.get("room_id"), data.get("role", "black"))
@@ -89,9 +100,13 @@ class ClientApp:
 
         elif msg_type == "move_log":
             state.add_move_log(data)
+            client_bus.publish(ClientEvent.MOVE_PLAYED, data)
 
         elif msg_type == "snapshot":
-            state.apply_snapshot(data["snapshot"])
+            # apply_snapshot משווה ל-snapshot הקודם ומחזיר מה שהשתנה:
+            # לכידות והכתרות. אלה שני האירועים שאין להם הודעה ייעודית.
+            for board_event in state.apply_snapshot(data["snapshot"]):
+                self._publish_board_event(board_event)
 
         elif msg_type == "motion":
             state.add_motion(data["motion"])
@@ -106,13 +121,35 @@ class ClientApp:
                 "reason": data.get("reason"),
             }
             notify(f"המשחק הסתיים. מנצח: {data.get('winner')} ({data.get('reason')})")
+            client_bus.publish(ClientEvent.GAME_ENDED, data)
 
         # השרת תמיד החזיר את הסיבה, והלקוח פשוט זרק אותה בשקט —
         # ולכן מהלך שנדחה נראה כאילו כלום לא קרה.
         elif msg_type in ("move_result", "jump_result"):
             result = data.get("result", {})
             if not result.get("IS_ACCEPTED"):
-                self.effects.toast(self._reason_text(result.get("REASON")))
+                self._reject(self._reason_text(result.get("REASON")))
+
+    def _publish_board_event(self, board_event: dict) -> None:
+        """מתרגם אירוע שזוהה מהשוואת snapshots לאירוע ב-bus."""
+        if board_event["type"] == "capture":
+            client_bus.publish(ClientEvent.PIECE_CAPTURED, board_event)
+        elif board_event["type"] == "promotion":
+            client_bus.publish(ClientEvent.PAWN_PROMOTED, board_event)
+
+    def _reject(self, message: str) -> None:
+        """
+        משוב על מהלך שנדחה: toast תמיד, וצליל רק לשחקנים.
+
+        צופה לוחץ על הלוח ומקבל דחייה מקומית בכל קליק, ולכן צליל היה
+        הופך למטרד. הוא כן רואה את ההודעה על המסך.
+
+        שימי לב שאין כאן כפילות אפשרית: אם ה-ViewModel דחה מקומית,
+        כלום לא נשלח לשרת ולכן לא תחזור תשובה. שני המקורות סותרים.
+        """
+        self.effects.toast(message)
+        if not self.state.is_viewer:
+            client_bus.publish(ClientEvent.MOVE_REJECTED, {"reason": message})
 
     @staticmethod
     def _reason_text(reason: str | None) -> str:
@@ -149,7 +186,7 @@ class ClientApp:
         message, rejection = self.view_model.on_click(pos, is_double)
 
         if rejection:
-            self.effects.toast(rejection)
+            self._reject(rejection)
         if message:
             self.ws.send(message)
             log_outgoing(message)
@@ -311,6 +348,11 @@ class ClientApp:
 
             if self.display.was_closed_by_user() or key == 27:
                 return False
+
+            # M מחליף השתקה בכל רגע
+            if key in (ord("m"), ord("M")):
+                is_on = self.sound.toggle_mute()
+                self.effects.toast("Sound ON" if is_on else "Sound OFF", 1200)
 
             # N מתחיל משחק חדש, אבל רק אחרי שהנוכחי נגמר
             if key in (ord("n"), ord("N")) and self.state.is_game_over:

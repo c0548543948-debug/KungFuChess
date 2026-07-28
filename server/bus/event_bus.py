@@ -1,17 +1,12 @@
-from collections import defaultdict
-from server.bus.events import GameEvent
+"""
+ה-bus של השרת.
 
+מחלקת EventBus עצמה עברה ל-common/event_bus.py, כי גם הלקוח משתמש בה
+עבור אפקטים וסאונד. כאן נשאר רק המופע של השרת.
 
-class EventBus:
-    def __init__(self):
-        self._subscribers: dict[GameEvent, list] = defaultdict(list)
+הייבוא של EventBus נשמר לתאימות, כדי שקוד שמייבא אותו מכאן ימשיך לעבוד.
+"""
+from common.event_bus import EventBus
 
-    def subscribe(self, event: GameEvent, callback) -> None:
-        self._subscribers[event].append(callback)
-
-    def publish(self, event: GameEvent, data: dict = None) -> None:
-        for callback in self._subscribers[event]:
-            callback(data or {})
-
-
+# המופע של השרת. הלקוח מחזיק מופע נפרד משלו — ראה client/bus.py
 bus = EventBus()
