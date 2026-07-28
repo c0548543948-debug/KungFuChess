@@ -56,6 +56,8 @@ class SnapshotView(BaseModel):
     board: BoardView
     game_over: bool
     winner: str | None = None
+    # ערך הכלים שכל צד אכל, כפי שנספר בשרת
+    captured: dict = {"white": 0, "black": 0}
 
     @model_validator(mode='before')
     @classmethod
@@ -67,7 +69,8 @@ class SnapshotView(BaseModel):
                 "height": data["height"]
             },
             "game_over": data["game_over"],
-            "winner": data["winner"]
+            "winner": data["winner"],
+            "captured": data.get("captured") or {"white": 0, "black": 0},
         }
 
 

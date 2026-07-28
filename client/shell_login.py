@@ -4,10 +4,16 @@ import time
 def login() -> tuple[str, str]:
     """
     מבקש שם משתמש וסיסמה בטרמינל.
-    מחזיר (username, password).
+    מחזיר (username, password). שם משתמש ריק פירושו ויתור ויציאה.
+
+    השרת רושם משתמש חדש אוטומטית אם השם אינו קיים, ולכן שגיאה כאן
+    פירושה כמעט תמיד סיסמה שגויה למשתמש קיים — מצב שכדאי לתת עליו
+    ניסיון נוסף במקום לסגור את התוכנית.
     """
     print("=== KungFu Chess ===")
-    username = input("Username: ").strip()
+    username = input("Username (ריק = יציאה): ").strip()
+    if not username:
+        return "", ""
     password = input("Password: ").strip()
     return username, password
 

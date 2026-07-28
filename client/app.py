@@ -19,7 +19,7 @@ from client.effects import Effects
 from client.input.board_mapper import BoardMapper
 from client.network.ws_client import WSClient
 from client.room_dialog import show_room_dialog, show_room_created, show_room_error
-from client.shell_login import show_menu
+from client.shell_login import login, show_menu
 from client.state import ClientState
 from client.view_model import ViewModel
 from rendering.renderer import Renderer
@@ -54,11 +54,14 @@ class ClientApp:
 
         if msg_type == "login_ok":
             state.login_ok = True
+            state.login_error = None
             state.rating = data.get("rating", 1200)
 
         elif msg_type == "login_failed":
-            notify(f"שגיאת לוגין: {data.get('message')}")
-            raise SystemExit(1)
+            # רק מסמנים את הכישלון. קודם לכן הורם כאן SystemExit — אבל
+            # הפונקציה הזו רצה בת'רד הרשת, ולכן החריגה לא סיימה את התהליך
+            # אלא הותירה את הת'רד הראשי תקוע בהמתנה ל-login_ok שלא יגיע.
+            state.login_error = data.get("message") or "פרטי התחברות שגויים"
 
         elif msg_type == "room_created":
             state.set_room(data.get("room_id"), "white")
@@ -81,6 +84,11 @@ class ClientApp:
         elif msg_type == "game_start":
             state.game_started = True
             state.set_room(data.get("room_id"), data.get("color"))
+            state.set_players(data.get("white"), data.get("black"),
+                              data.get("ratings"))
+
+        elif msg_type == "move_log":
+            state.add_move_log(data)
 
         elif msg_type == "snapshot":
             state.apply_snapshot(data["snapshot"])
@@ -108,15 +116,19 @@ class ClientApp:
 
     @staticmethod
     def _reason_text(reason: str | None) -> str:
+        """
+        תרגום סיבת הדחייה לעברית. מוצג דרך text_render, שיודע לצייר עברית
+        כשיש Pillow ונופל ל-ASCII אחרת — ולכן לכל הודעה יש גם גרסה אנגלית.
+        """
         return {
-            "NOT YOUR PIECE": "זה לא הכלי שלך",
-            "NOT A PLAYER": "צופים אינם משחקים",
-            "PIECE IN COOLDOWN": "הכלי בצינון",
-            "MOTION IN PROGRESS": "הכלי כבר בתנועה",
-            "GAME OVER": "המשחק הסתיים",
-            "GAME_NOT_FOUND": "המשחק לא נמצא",
-            "BAD_COMMAND": "פקודה לא תקינה",
-        }.get(reason, reason or "המהלך נדחה")
+            "NOT YOUR PIECE": "זה לא הכלי שלך / Not your piece",
+            "NOT A PLAYER": "צופים אינם משחקים / Viewers cannot play",
+            "PIECE IN COOLDOWN": "הכלי בצינון / Piece cooling down",
+            "MOTION IN PROGRESS": "הכלי כבר בתנועה / Already moving",
+            "GAME OVER": "המשחק הסתיים / Game over",
+            "GAME_NOT_FOUND": "המשחק לא נמצא / Game not found",
+            "BAD_COMMAND": "פקודה לא תקינה / Bad command",
+        }.get(reason, reason or "המהלך נדחה / Move rejected")
 
     # ------------------------------------------------------------------ #
     #  קלט                                                                 #
@@ -196,38 +208,96 @@ class ClientApp:
     #  הרצה                                                                #
     # ------------------------------------------------------------------ #
 
-    def connect_and_login(self, username: str, password: str) -> None:
-        self.state.username = username
+    def connect(self) -> None:
+        """פותח את החיבור לשרת. נעשה פעם אחת, ללא תלות בניסיונות הלוגין."""
         self.ws.connect(self.server_url)
+
+    def try_login(self, username: str, password: str,
+                  timeout_sec: float = 10.0) -> bool:
+        """
+        שולח בקשת התחברות וממתין לתשובה.
+        מחזיר True אם הצליח, False אם נדחה או שלא הגיעה תשובה.
+        """
+        state = self.state
+        state.login_ok = False
+        state.login_error = None
+        state.username = username
+
         self._send({"type": "login", "username": username, "password": password})
-        while not self.state.login_ok:
-            time.sleep(0.1)
 
-    def run(self, username: str, password: str) -> None:
-        self.connect_and_login(username, password)
+        deadline = time.time() + timeout_sec
+        while not state.login_ok and state.login_error is None:
+            if time.time() > deadline:
+                state.login_error = "השרת לא הגיב בזמן"
+                break
+            time.sleep(0.05)
 
-        if not self.run_lobby():
+        return state.login_ok
+
+    def login_loop(self) -> bool:
+        """
+        מבקש פרטי התחברות עד שהם מתקבלים.
+        מחזיר False אם המשתמש בחר לוותר (שם משתמש ריק).
+        """
+        while True:
+            username, password = login()
+
+            if not username:
+                return False
+
+            if self.try_login(username, password):
+                return True
+
+            notify(f"\nשגיאת התחברות: {self.state.login_error}")
+            notify("נסי שוב, או השאירי את שם המשתמש ריק כדי לצאת.\n")
+
+    def run(self) -> None:
+        self.connect()
+
+        if not self.login_loop():
             notify("להתראות.")
             return
 
-        notify("מחכה לשחקן שני...")
-        while not self.state.game_started:
-            time.sleep(0.1)
-        while self.state.snapshot is None:
-            time.sleep(0.1)
+        # לולאה חיצונית: בסיום משחק אפשר לחזור ללובי ולהתחיל חדש
+        while True:
+            if not self.run_lobby():
+                notify("להתראות.")
+                return
 
-        sprite_manager = SpriteManager(ASSETS_PATH, piece_size=80)
-        self._renderer = Renderer(sprite_manager,
-                                  board_path=f"{ASSETS_PATH}/board.png",
-                                  effects=self.effects)
-        self.display.open(self._on_mouse)
+            notify("מחכה לשחקן שני...")
+            while not self.state.game_started:
+                time.sleep(0.1)
+            while self.state.snapshot is None:
+                time.sleep(0.1)
 
-        try:
-            self._loop()
-        finally:
-            self.display.close()
+            if self._renderer is None:
+                # טעינת הספרייטים יקרה, ולכן נעשית פעם אחת בלבד
+                sprite_manager = SpriteManager(ASSETS_PATH, piece_size=80)
+                self._renderer = Renderer(sprite_manager,
+                                          board_path=f"{ASSETS_PATH}/board.png",
+                                          effects=self.effects)
+                self.display.open(self._on_mouse)
 
-    def _loop(self) -> None:
+            play_again = self._loop()
+            if not play_again:
+                break
+
+            self._start_new_game()
+
+        self.display.close()
+
+    def _start_new_game(self) -> None:
+        """מאפס את מצב המשחק ומחזיר ללובי, בלי לנתק ובלי לטעון ספרייטים מחדש."""
+        self.state.reset_for_new_game()
+        self.view_model.clear_selection()
+        self.effects.clear_toasts()
+        notify("מתחילים משחק חדש.")
+
+    def _loop(self) -> bool:
+        """
+        מריץ את לולאת הפריימים.
+        מחזיר True אם המשתמש ביקש משחק חדש, False אם ביקש לצאת.
+        """
         while True:
             # תקלה בפריים בודד לא מפילה את החלון. טיפול המקשים נשאר מחוץ
             # ל-try כדי ש-ESC יעבוד גם אם הציור נכשל שוב ושוב.
@@ -238,8 +308,13 @@ class ClientApp:
                 traceback.print_exc()
 
             key = self.display.poll_key(16)
-            if key == 27 or self.display.was_closed_by_user():
-                break
+
+            if self.display.was_closed_by_user() or key == 27:
+                return False
+
+            # N מתחיל משחק חדש, אבל רק אחרי שהנוכחי נגמר
+            if key in (ord("n"), ord("N")) and self.state.is_game_over:
+                return True
 
     def _frame(self) -> None:
         state = self.state

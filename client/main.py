@@ -11,12 +11,10 @@
     ClientApp     -> client/app.py
 """
 from client.app import ClientApp
-from client.shell_login import login
 
 
 def main() -> None:
-    username, password = login()
-    ClientApp().run(username, password)
+    ClientApp().run()
 
 
 if __name__ == "__main__":

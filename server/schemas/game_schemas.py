@@ -51,3 +51,6 @@ class GameStateSnapshot(BaseModel):
     winner: str | None = None
     width: int = 8
     height: int = 8
+    # ערך הכלים שכל צד אכל, לפי ספירה בשרת. הלקוח לא יכול לגזור זאת
+    # מהלוח בגלל הכתרת רגלי — ראה GameState.captured.
+    captured: dict = {"white": 0, "black": 0}

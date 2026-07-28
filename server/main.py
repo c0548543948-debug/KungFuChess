@@ -50,6 +50,13 @@ def on_game_over(data: dict):
     """
     room_id = data.get("room_id")
     _last_broadcast.pop(room_id, None)
+
+    # משחררים את השחקנים מהחדר שנסגר, אחרת הם יישארו משויכים לחדר
+    # שכבר לא קיים ולא יוכלו להתחיל משחק חדש.
+    for username, bound_room in list(_user_rooms.items()):
+        if bound_room == room_id:
+            _user_rooms.pop(username, None)
+
     manager.remove_room(room_id)
 
 

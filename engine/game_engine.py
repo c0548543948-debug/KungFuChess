@@ -61,7 +61,15 @@ class GameEngine:
         היה תמיד None — מה שגרם לכך שאירוע GAME_OVER לא נורה מעולם,
         הדירוגים לא עודכנו והחדר לא נסגר בסוף משחק.
         """
-        captured_kings = self._arbiter.advance_time(ms, self._state.board)
+        captured_pieces: list = []
+        captured_kings = self._arbiter.advance_time(ms, self._state.board, captured_pieces)
+
+        # ניקוד האכילות נספר כאן, ברגע שבו ידוע בוודאות שכלי נאכל.
+        # הלקוח לא יכול לגזור זאת מהלוח, כי הכתרת רגלי מוסיפה חומר
+        # בלי אכילה ומקלקלת כל חישוב מסוג "כמה חסר מ-39".
+        for victim in captured_pieces:
+            self._state.record_capture(victim)
+
         for color in captured_kings:
             self.notify_king_captured(color)
         return captured_kings

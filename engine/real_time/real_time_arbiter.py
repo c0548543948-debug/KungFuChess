@@ -44,9 +44,18 @@ class RealTimeArbiter:
         board.remove_piece_at(source)
         self._active_motions.append(Motion(piece, source, is_jump=True))
 
-    def advance_time(self, ms: int, board: Board) -> list[str]:
-        """מחזירה רשימת צבעי מלכים שנאכלו."""
+    def advance_time(self, ms: int, board: Board,
+                     captured_pieces: list | None = None) -> list[str]:
+        """
+        מחזירה רשימת צבעי מלכים שנאכלו.
+
+        captured_pieces — רשימה אופציונלית שאליה נצברים הכלים שנאכלו בפועל,
+        לצורך ניקוד. חייב להיאסף כאן ולא להיגזר מהלוח בדיעבד, כי הכתרת רגלי
+        משנה את ערך החומר על הלוח בלי שאף כלי נאכל.
+        """
         captured_kings: list[str] = []
+        if captured_pieces is None:
+            captured_pieces = []
         remaining_ms = ms
 
         for pos in list(board._grid.keys()):
@@ -63,17 +72,20 @@ class RealTimeArbiter:
                 if not motion.is_finished:
                     motion.advance_time(current_tick)
 
-            self._resolve_collisions(board, captured_kings)
+            self._resolve_collisions(board, captured_kings, captured_pieces)
 
             for motion in list(self._active_motions):
                 if motion.is_finished:
-                    self._handle_arrival(motion, board, captured_kings)
+                    self._handle_arrival(motion, board, captured_kings, captured_pieces)
                     if motion in self._active_motions:
                         self._active_motions.remove(motion)
 
         return captured_kings
 
-    def _resolve_collisions(self, board: Board, captured_kings: list[str]) -> None:
+    def _resolve_collisions(self, board: Board, captured_kings: list[str],
+                            captured_pieces: list | None = None) -> None:
+        if captured_pieces is None:
+            captured_pieces = []
         motions_to_remove = set()
         motions_to_arrive_instantly = set()
 
@@ -122,6 +134,7 @@ class RealTimeArbiter:
 
             if jump_captor:
                 board.remove_piece_at(motion.source)
+                captured_pieces.append(motion.piece)     # כלי קופץ תפס אותו
                 if motion.piece.kind == "king":
                     captured_kings.append(motion.piece.color)
                 motions_to_remove.add(motion)
@@ -135,6 +148,7 @@ class RealTimeArbiter:
 
             if air_enemy:
                 board.remove_piece_at(air_enemy.source)
+                captured_pieces.append(air_enemy.piece)  # הפסיד בהתנגשות באוויר
                 if air_enemy.piece.kind == "king":
                     captured_kings.append(air_enemy.piece.color)
                 motions_to_remove.add(air_enemy)
@@ -155,13 +169,14 @@ class RealTimeArbiter:
                 motion.force_stop_at_step(idx)
             else:
                 board.remove_piece_at(next_pos)
+                captured_pieces.append(static)           # נאכל במשבצת שלו
                 if static.kind == "king":
                     captured_kings.append(static.color)
                 motion.force_stop_at_step(idx + 1)
             motions_to_arrive_instantly.add(motion)
 
         for m in motions_to_arrive_instantly:
-            self._handle_arrival(m, board, captured_kings)
+            self._handle_arrival(m, board, captured_kings, captured_pieces)
             if m in self._active_motions:
                 self._active_motions.remove(m)
 
@@ -201,7 +216,10 @@ class RealTimeArbiter:
                 })
         return result
 
-    def _handle_arrival(self, motion: Motion, board: Board, captured_kings: list[str]) -> None:
+    def _handle_arrival(self, motion: Motion, board: Board, captured_kings: list[str],
+                        captured_pieces: list | None = None) -> None:
+        if captured_pieces is None:
+            captured_pieces = []
         # תיקון 2: לפני הסרת הכלי ממקור — בדוק שהכלי שם הוא אכן הכלי שלנו.
         # אם כלי אחר כבר נחת על המשבצת הזו בינתיים, אל תמחק אותו.
         if motion.source != motion.target:
@@ -215,10 +233,14 @@ class RealTimeArbiter:
                 # הכלי היריב ברח — יש לו תנועה ב-_active_motions
                 # (גם אם is_finished=True — עדיין לא עובד ב-_handle_arrival שלו)
                 # מסירים את הרישום הישן שלו מהלוח כדי שהתוקף יוכל לנחות.
+                #
+                # שים לב: זו הסרה טכנית ולא אכילה, ולכן היא *לא* נספרת
+                # ב-captured_pieces. הכלי חי ונמצא במקום אחר.
                 board.remove_piece_at(motion.target)
             else:
                 # הכלי היריב עמד במקום — נאכל כרגיל
                 board.remove_piece_at(motion.target)
+                captured_pieces.append(target_piece)
                 if target_piece.kind == "king":
                     captured_kings.append(target_piece.color)
 

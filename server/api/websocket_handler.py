@@ -42,6 +42,27 @@ async def broadcast_snapshot(room_id: str) -> None:
         })
 
 
+def game_start_payload(room_id: str, color: str) -> dict:
+    """
+    הודעת פתיחת משחק, כולל שמות שני השחקנים והדירוגים שלהם.
+    הלקוח זקוק להם כדי להציג את הפאנל הצדדי — קודם לכן נשלחו
+    room_id וצבע בלבד, ולכן לא היה לו מושג מול מי הוא משחק.
+    """
+    room = manager.get_room(room_id) or {}
+    white, black = room.get("white"), room.get("black")
+    return {
+        "type": "game_start",
+        "room_id": room_id,
+        "color": color,
+        "white": white,
+        "black": black,
+        "ratings": {
+            "white": get_rating(white) if white else None,
+            "black": get_rating(black) if black else None,
+        },
+    }
+
+
 # --------------------------------------------------------------------- #
 #  ניתוב                                                                  #
 # --------------------------------------------------------------------- #
@@ -129,9 +150,8 @@ async def handle_play(ws: WebSocket, username: str):
     _user_rooms[username] = room_id
     _user_rooms[opponent] = room_id
 
-    await send(ws, {"type": "game_start", "room_id": room_id, "color": "black"})
-    await connections.send_to_player(
-        opponent, {"type": "game_start", "room_id": room_id, "color": "white"})
+    await send(ws, game_start_payload(room_id, "black"))
+    await connections.send_to_player(opponent, game_start_payload(room_id, "white"))
     await broadcast_snapshot(room_id)
     return room_id
 
@@ -166,8 +186,11 @@ async def handle_room(ws: WebSocket, username: str, data: dict):
         if room["black"] == username:
             # החדר התמלא — המשחק מתחיל לשני הצדדים
             await connections.send_to_player(
-                room["white"], {"type": "game_start", "room_id": room_id, "color": "white"})
-            await send(ws, {"type": "game_start", "room_id": room_id, "color": "black"})
+                room["white"], game_start_payload(room_id, "white"))
+            await send(ws, game_start_payload(room_id, "black"))
+        elif is_viewer:
+            # צופה מקבל את פרטי המשחק כדי שהפאנל שלו יהיה מלא
+            await send(ws, game_start_payload(room_id, "viewer"))
 
         await broadcast_snapshot(room_id)
         return room_id
@@ -221,6 +244,11 @@ async def handle_move(ws: WebSocket, username: str, room_id: str, data: dict):
         )
         await broadcast_to_room(actual_room_id, {"type": "motion", "motion": event.model_dump()})
 
+    # לוג המהלכים שמוצג אצל כל מי שבחדר, כולל צופים (שקופית 1: Move Logs)
+    await broadcast_to_room(actual_room_id, {
+        "type": "move_log", "kind": "move", "username": username,
+        "color": color, "command": req.command})
+
     bus.publish(GameEvent.MOVE_MADE, {
         "username": username, "room_id": actual_room_id, "command": req.command})
 
@@ -258,6 +286,10 @@ async def handle_jump(ws: WebSocket, username: str, room_id: str, data: dict):
         # קפיצה מסירה את הכלי מהלוח, ולכן זהו שינוי לוח אמיתי. משדרים מיד
         # ולא ממתינים לתור השידור הבא, כדי שהלקוח יתחיל לצייר את הקשת מיד.
         await broadcast_snapshot(actual_room_id)
+
+    await broadcast_to_room(actual_room_id, {
+        "type": "move_log", "kind": "jump", "username": username,
+        "color": color, "command": req.command})
 
     bus.publish(GameEvent.JUMP_MADE, {
         "username": username, "room_id": actual_room_id, "command": req.command})

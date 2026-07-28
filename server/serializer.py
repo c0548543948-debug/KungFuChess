@@ -17,6 +17,7 @@ def serialize_snapshot(game_state) -> dict:
         game_over=game_state.game_over,
         winner=game_state.winner,
         width=game_state.board.width,
-        height=game_state.board.height
+        height=game_state.board.height,
+        captured=dict(getattr(game_state, "captured", {"white": 0, "black": 0})),
     )
     return snapshot.model_dump()
