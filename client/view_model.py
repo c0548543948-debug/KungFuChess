@@ -24,6 +24,11 @@ from engine.rules.movement_rules import MOVEMENT_RULES
 
 # המרה מאינדקס עמודה לאות, ומיפוי סוג/צבע לקידומת הפקודה (שקופית 2)
 COL_TO_LETTER = "abcdefgh"
+
+# גובה הלוח, לצורך המרה בין אינדקס שורה לדרגה בסימון שחמט.
+# מערך ומסך סופרים שורות מלמעלה למטה (שורה 0 למעלה), ואילו בשחמט
+# דרגה 1 היא התחתונה. לכן ההמרה היא BOARD_HEIGHT - row ולא row + 1.
+BOARD_HEIGHT = 8
 KIND_TO_LETTER = {"king": "K", "queen": "Q", "rook": "R",
                   "bishop": "B", "knight": "N", "pawn": "P"}
 COLOR_TO_LETTER = {"white": "W", "black": "B"}
@@ -158,7 +163,15 @@ class ViewModel:
 
     @staticmethod
     def pos_to_str(pos: Position) -> str:
-        return COL_TO_LETTER[pos.col] + str(pos.row + 1)
+        """
+        ממיר Position לסימון שחמט תקני.
+
+        שורה 0 במערך היא הצד השחור (השורה העליונה ב-initial_board.csv),
+        ובשחמט זו דרגה 8. לכן מחסרים ולא מוסיפים.
+        קודם לכן היה כאן row + 1, מה שהפך את הלוח: 'e2' התייחס לרגלי
+        שחור, ו-'a1' לצריח שחור.
+        """
+        return COL_TO_LETTER[pos.col] + str(BOARD_HEIGHT - pos.row)
 
     @staticmethod
     def _prefix(piece) -> str:

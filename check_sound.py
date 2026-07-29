@@ -1,5 +1,5 @@
 def main():
-    from client.sound_player import SoundPlayer
+    from client.ui.sound_player import SoundPlayer
     from client.bus.event_bus import client_bus
     from client.bus.events import ClientEvent
     from client.bus import subscribers

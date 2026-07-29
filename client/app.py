@@ -16,14 +16,14 @@ import cv2
 from client.bus import subscribers
 from client.bus.event_bus import client_bus
 from client.bus.events import ClientEvent
-from client.client_log import log_incoming, log_outgoing, notify
-from client.display import Cv2Display
-from client.effects import Effects
+from client.network.client_log import log_incoming, log_outgoing, notify
+from client.ui.display import Cv2Display
+from client.ui.effects import Effects
 from client.input.board_mapper import BoardMapper
 from client.network.ws_client import WSClient
-from client.room_dialog import show_room_dialog, show_room_created, show_room_error
-from client.shell_login import login, show_menu
-from client.sound_player import SoundPlayer
+from client.ui.room_dialog import show_room_dialog, show_room_created, show_room_error
+from client.ui.shell_login import login, show_menu
+from client.ui.sound_player import SoundPlayer
 from client.state import ClientState
 from client.view_model import ViewModel
 from rendering.renderer import Renderer

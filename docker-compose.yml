@@ -1,0 +1,23 @@
+# הרצת השרת בקונטיינר.
+#
+#   docker compose up --build      הפעלה
+#   docker compose logs -f         מעקב אחרי הלוגים
+#   docker compose down            עצירה
+#
+# הלקוח לא מופיע כאן במכוון — הוא זקוק למסך ולכרטיס קול, ולכן רץ
+# מקומית. אחרי שהשרת עולה, הריצי אותו כרגיל:
+#
+#   python -m client.main
+
+services:
+  server:
+    build: .
+    container_name: kungfu-chess-server
+    ports:
+      - "8000:8000"
+    volumes:
+      # מסד הנתונים והלוגים נשמרים על המארח, כדי שדירוגי השחקנים
+      # והתיעוד לא ייעלמו בכל הרצה מחדש של הקונטיינר.
+      - ./server/db:/app/server/db
+      - ./server/logs:/app/server/logs
+    restart: unless-stopped

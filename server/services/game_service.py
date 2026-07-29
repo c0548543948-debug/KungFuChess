@@ -30,6 +30,10 @@ MAX_CATCHUP_TICKS = 5
 # המרה מאות לאינדקס עמודה
 COL_FROM_LETTER = {letter: i for i, letter in enumerate("abcdefgh")}
 
+# גובה הלוח, להמרה בין דרגה בסימון שחמט לאינדקס שורה.
+# חייב להיות זהה ל-BOARD_HEIGHT ב-client/view_model.py.
+BOARD_HEIGHT = 8
+
 # פענוח קידומת הפקודה WQe2e5 (שקופית 2): צבע + סוג כלי
 COLOR_FROM_LETTER = {"W": "white", "B": "black"}
 KIND_FROM_LETTER = {"K": "king", "Q": "queen", "R": "rook",
@@ -108,11 +112,19 @@ def advance_game(room_id: str) -> tuple[list, bool]:
 
 def _parse_pos(pos_str: str) -> Position:
     """
-    ממיר מחרוזת כמו 'e2' ל-Position.
-    'e' → עמודה 4, '2' → שורה 1 (בקוד שורות מתחילות מ-0)
+    ממיר סימון שחמט כמו 'e2' ל-Position.
+
+    'e' → עמודה 4.
+    '2' → דרגה 2 בשחמט, שהיא שורה 6 במערך.
+
+    שורה 0 במערך היא השורה העליונה ב-initial_board.csv, כלומר הצד השחור,
+    ובשחמט זו דרגה 8. לכן ההמרה היא חיסור ולא חיבור. קודם לכן היה כאן
+    row = int(...) - 1, מה שהפך את הלוח ביחס לשחמט תקני.
+
+    חייב להישאר הופכי ל-ViewModel.pos_to_str בלקוח.
     """
     col = COL_FROM_LETTER[pos_str[0]]
-    row = int(pos_str[1]) - 1
+    row = BOARD_HEIGHT - int(pos_str[1])
     return Position(row, col)
 
 

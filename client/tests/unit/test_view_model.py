@@ -3,7 +3,7 @@ import sys, os; sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../.
 
 from client.state import ClientState
 from client.view_model import ViewModel
-from client.effects import Effects
+from client.ui.effects import Effects
 from engine.model.position import Position
 
 
@@ -99,18 +99,25 @@ class TestCommandFormat(unittest.TestCase):
         self.vm = ViewModel(self.state)
 
     def test_move_command_has_color_and_kind_prefix(self):
+        # שורה 6 היא דרגה 2 בשחמט, שורה 5 היא דרגה 3
         self.vm.on_click(Position(6, 4), is_double=False)
         msg, _ = self.vm.on_click(Position(5, 4), is_double=False)
-        self.assertEqual(msg["command"], "WQe7e6")
+        self.assertEqual(msg["command"], "WQe2e3")
 
     def test_jump_command_has_prefix(self):
         msg, _ = self.vm.on_click(Position(6, 4), is_double=True)
         self.assertEqual(msg["type"], "jump")
-        self.assertEqual(msg["command"], "WQe7")
+        self.assertEqual(msg["command"], "WQe2")
 
-    def test_pos_to_str(self):
-        self.assertEqual(ViewModel.pos_to_str(Position(0, 0)), "a1")
-        self.assertEqual(ViewModel.pos_to_str(Position(6, 4)), "e7")
+    def test_pos_to_str_matches_standard_chess(self):
+        """
+        שורה 0 במערך היא הצד השחור, ולכן היא דרגה 8.
+        קודם לכן ההמרה הייתה row + 1 והלוח יצא הפוך משחמט תקני.
+        """
+        self.assertEqual(ViewModel.pos_to_str(Position(0, 0)), "a8")   # צריח שחור
+        self.assertEqual(ViewModel.pos_to_str(Position(1, 4)), "e7")   # רגלי שחור
+        self.assertEqual(ViewModel.pos_to_str(Position(6, 4)), "e2")   # רגלי לבן
+        self.assertEqual(ViewModel.pos_to_str(Position(7, 0)), "a1")   # צריח לבן
 
 
 class TestClientState(unittest.TestCase):

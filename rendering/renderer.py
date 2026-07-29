@@ -26,7 +26,7 @@ class Renderer:
         self._sprite_manager = sprite_manager
 
         if effects is None:
-            from client.effects import Effects
+            from client.ui.effects import Effects
             effects = Effects()
         self._effects = effects
 

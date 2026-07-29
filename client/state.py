@@ -11,7 +11,7 @@ ClientState — התיבה "Local state" מהתרשים.
 """
 import time
 
-from client.deserializer import deserialize_snapshot, build_motion_states
+from client.network.deserializer import deserialize_snapshot, build_motion_states
 
 
 class ClientState:

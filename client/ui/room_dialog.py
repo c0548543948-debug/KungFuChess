@@ -58,7 +58,7 @@ def show_room_dialog() -> tuple[str, str | None]:
         except Exception as exc:            # תקלת GUI לא תפיל את המשחק
             print(f"[CLIENT] חלון ה-Room נכשל ({exc}) — עוברים לתפריט טקסט.")
 
-    from client.shell_login import show_room_menu
+    from client.ui.shell_login import show_room_menu
     return show_room_menu()
 
 

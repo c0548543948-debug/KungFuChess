@@ -1,14 +1,34 @@
+# ---------- פייתון ----------
 __pycache__/
 *.pyc
+*.pyo
+*.egg-info/
+
+# ---------- סביבות וירטואליות ----------
+# בפרויקט הזה קיימות שתי סביבות: אחת בשורש (Lib/ ו-Scripts/)
+# ואחת ב-venv/. שתיהן מקומיות ואינן נכנסות לגיט.
 .venv/
 venv/
-.env
-.idea/
-.vscode/
 Lib/
 Scripts/
+*.exe
+pyvenv.cfg
 
-# לוגי ריצה (server/bus/subscribers.py ו-client/client_log.py)
+# ---------- סביבות פיתוח ----------
+.idea/
+.vscode/
+.env
+
+# ---------- תוצרי ריצה ----------
+# לוגים שנוצרים על ידי server/bus/subscribers.py ו-client/client_log.py
 server/logs/
 client/logs/
 
+# מסד הנתונים של השחקנים והדירוגים. נוצר אוטומטית ב-init_db,
+# ולכן אין סיבה לגרסן אותו — הוא גם משתנה בכל משחק.
+server/db/*.db
+
+# ---------- מערכת הפעלה ----------
+Thumbs.db
+Desktop.ini
+.DS_Store

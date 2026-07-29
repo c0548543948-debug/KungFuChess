@@ -45,7 +45,7 @@ class JumpEvent(BaseModel):
 
 
 class GameStateSnapshot(BaseModel):
-    """מצב הלוח הסטטי — נשלח כשמשהו משתנה"""
+    """מצב הלוח הסטטי — נשלח כשמשהו משתנה וכל 10 HZ"""
     pieces: list[dict]
     game_over: bool
     winner: str | None = None

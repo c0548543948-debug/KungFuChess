@@ -1,0 +1,33 @@
+# סביבות פייתון מקומיות — התמונה מתקינה את התלויות בעצמה
+venv/
+Lib/
+Scripts/
+*.exe
+__pycache__/
+*.pyc
+
+# כלי פיתוח והיסטוריה
+.git/
+.gitignore
+.idea/
+.vscode/
+
+# --- נכסים גרפיים וקוליים ---
+# מוציאים את קבצי התמונה והקול, שהם 4.4MB ואינם משמשים את השרת.
+#
+# שימי לב שקבצי config.json תחת pieces_classic *נשארים* בכוונה:
+# engine/config.py קורא מהם את speed_m_per_sec כדי לגזור את מהירות
+# התנועה. יש שם נפילה לברירת מחדל, אבל היא מקודדת בקוד — ואם תשני
+# מהירות ב-assets בלי שהקבצים בתמונה, השרת יסטה מהלקוח בשקט.
+rendering/assets/pieces_classic/**/*.png
+rendering/assets/board.png
+client/assets/sounds/
+
+# תוצרי ריצה מקומיים
+server/db/*.db
+server/logs/
+client/logs/
+
+# תיעוד
+README.md
+COMMIT_MESSAGE.txt

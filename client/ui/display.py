@@ -14,7 +14,7 @@ Cv2Display — התיבה "Display shell" מהתרשים.
 import cv2
 import numpy as np
 
-from client.text_render import put_text
+from client.ui.text_render import put_text
 from rendering.img import Img
 
 

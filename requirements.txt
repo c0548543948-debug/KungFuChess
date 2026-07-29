@@ -1,0 +1,19 @@
+# כל התלויות, לפיתוח מקומי של הלקוח והשרת יחד.
+# להתקנה:  python -m pip install -r requirements.txt
+#
+# לשרת בלבד (למשל בדוקר) השתמשי ב-requirements-server.txt,
+# שחוסך את opencv ואת שאר תלויות התצוגה.
+
+# --- שרת ---
+fastapi>=0.110
+uvicorn[standard]>=0.27
+pydantic>=2.0
+
+# --- לקוח ---
+websockets>=12.0
+opencv-python>=4.8
+numpy>=1.24
+
+# --- קול וטקסט ---
+pygame>=2.5          # השמעת אפקטי הקול
+pillow>=10.0         # ציור טקסט בעברית; בלעדיו הטקסט יוצג באנגלית בלבד
