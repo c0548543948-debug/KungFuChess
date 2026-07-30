@@ -1,21 +1,38 @@
 import time
 
 
-def login() -> tuple[str, str]:
+def login() -> tuple[str, str, str]:
     """
-    מבקש שם משתמש וסיסמה בטרמינל.
-    מחזיר (username, password). שם משתמש ריק פירושו ויתור ויציאה.
+    מבקש בחירה בין כניסה להרשמה, ואז שם משתמש וסיסמה.
 
-    השרת רושם משתמש חדש אוטומטית אם השם אינו קיים, ולכן שגיאה כאן
-    פירושה כמעט תמיד סיסמה שגויה למשתמש קיים — מצב שכדאי לתת עליו
-    ניסיון נוסף במקום לסגור את התוכנית.
+    מחזיר (action, username, password), כאשר action הוא "login" או
+    "register". שם משתמש ריק, או בחירה ב-Exit, מחזירים action ריק
+    ופירושם יציאה.
+
+    למה זו שאלה נפרדת: עד היום השרת רשם משתמש חדש אוטומטית כשהכניסה
+    נכשלה, ולכן טעות הקלדה בשם יצרה חשבון חדש במקום להודיע על טעות.
+    עכשיו שתי הפעולות נפרדות בשרת, ולכן הלקוח חייב לומר מה הוא רוצה.
     """
-    print("=== KungFu Chess ===")
-    username = input("Username (ריק = יציאה): ").strip()
+    print("\n=== KungFu Chess ===")
+    print("1. Login     (משתמש קיים)")
+    print("2. Register  (חשבון חדש)")
+    print("3. Exit")
+
+    while True:
+        choice = input("Choose (1/2/3): ").strip()
+        if choice in ("1", "2"):
+            break
+        if choice == "3":
+            return "", "", ""
+        print("Invalid choice. Please enter 1, 2 or 3.")
+
+    action = "login" if choice == "1" else "register"
+
+    username = input("Username (ריק = חזרה): ").strip()
     if not username:
-        return "", ""
+        return "", "", ""
     password = input("Password: ").strip()
-    return username, password
+    return action, username, password
 
 
 def show_menu(username: str, rating: int) -> str:

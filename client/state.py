@@ -21,6 +21,9 @@ class ClientState:
         self.login_ok: bool = False
         self.login_error: str | None = None
         self.rating: int = 1200
+        # הטוקן החתום שהתקבל בכניסה. נשמר בזיכרון בלבד ומשמש רק
+        # להתחברות מחדש אחרי נפילת רשת — ראה ClientApp._resume_payload.
+        self.token: str | None = None
 
         # --- חדר ---
         self.room_id: str | None = None

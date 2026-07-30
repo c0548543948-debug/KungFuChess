@@ -4,6 +4,7 @@
 המצב הגלובלי שהיה כאן (_connections) עבר ל-ConnectionManager, וניהול
 החדרים עבר ל-GameManager. הקובץ הזה מנתב הודעות בלבד.
 """
+import asyncio
 import time
 
 from fastapi import WebSocket
@@ -11,9 +12,10 @@ from fastapi import WebSocket
 from server.api.connection_manager import connections
 from server.bus.event_bus import bus
 from server.bus.events import GameEvent
-from server.schemas.auth_schemas import LoginRequest, LoginResponse
+from server.schemas.auth_schemas import (LoginRequest, LoginResponse,
+                                         RegisterRequest, ResumeRequest)
 from server.schemas.game_schemas import MoveRequest, MoveEvent, JumpEvent
-from server.services import auth_service, game_service
+from server.services import auth_service, game_service, token_service
 from server.services.game_manager import manager
 from server.services.matchmaker import matchmaker
 from server.db.user_repository import get_rating
@@ -79,6 +81,10 @@ async def handler(ws: WebSocket):
 
             if msg_type == "login":
                 username, room_id = await handle_login(ws, data)
+            elif msg_type == "register":
+                username, room_id = await handle_register(ws, data)
+            elif msg_type == "resume":
+                username, room_id = await handle_resume(ws, data)
             elif msg_type == "play":
                 room_id = await handle_play(ws, username)
             elif msg_type == "room":
@@ -119,18 +125,65 @@ async def handle_disconnect(username: str, room_id: str | None) -> None:
 # --------------------------------------------------------------------- #
 
 async def handle_login(ws: WebSocket, data: dict):
+    """כניסה למשתמש קיים."""
     req = LoginRequest.model_validate(data)
-    result = auth_service.login(req.username, req.password)
+    return await _authenticate(ws, auth_service.login, req.username, req.password)
+
+
+async def handle_register(ws: WebSocket, data: dict):
+    """
+    הרשמה. מחזירה את אותם סוגי הודעות כמו כניסה, מפני שמבחינת הלקוח
+    התוצאה זהה — הוא מחובר ומחזיק טוקן. ההבדל מגיע בשדה message.
+    """
+    req = RegisterRequest.model_validate(data)
+    return await _authenticate(ws, auth_service.register, req.username, req.password)
+
+
+async def _authenticate(ws: WebSocket, action, username: str, password: str):
+    """
+    המסלול המשותף לכניסה ולהרשמה.
+
+    ה-to_thread כאן אינו קישוט. גיבוב scrypt לוקח כ-40 מילישניות של
+    מעבד, וקריאה סינכרונית בתוך handler אסינכרוני עוצרת את כל לולאת
+    האירועים — כלומר בזמן שמשתמש אחד מתחבר, כל המשחקים על אותו שרת
+    קופאים לארבעה טיקים. הרצה ב-thread נפרד משחררת את הלולאה.
+    """
+    result = await asyncio.to_thread(action, username, password)
     response = LoginResponse(**result)
 
     if not response.success:
         await send(ws, {"type": "login_failed", "message": response.message})
         return None, None
 
-    connections.add(req.username, ws)
-    await send(ws, {"type": "login_ok", "rating": response.rating})
-    bus.publish(GameEvent.PLAYER_CONNECTED, {"username": req.username})
-    return req.username, None
+    connections.add(username, ws)
+    await send(ws, {"type": "login_ok", "rating": response.rating,
+                    "token": response.token, "message": response.message})
+    bus.publish(GameEvent.PLAYER_CONNECTED, {"username": username})
+    return username, None
+
+
+async def handle_resume(ws: WebSocket, data: dict):
+    """
+    חיבור מחדש עם טוקן, אחרי שהרשת נפלה.
+
+    אין כאן גיבוב ואין פנייה לסיסמה — רק אימות חתימה, ולכן זה מהיר.
+    הפרסום של PLAYER_CONNECTED הוא הקריטי: הוא מבטל את ספירת ה-resign
+    האוטומטי שהתחילה בניתוק, וכך השחקן חוזר למשחק שעדיין רץ.
+    """
+    req = ResumeRequest.model_validate(data)
+    username = token_service.verify(req.token)
+
+    if username is None:
+        await send(ws, {"type": "resume_failed",
+                        "message": "הטוקן אינו תקף. יש להתחבר מחדש."})
+        return None, None
+
+    connections.add(username, ws)
+    room_id = _user_rooms.get(username)
+    await send(ws, {"type": "resume_ok", "username": username,
+                    "rating": get_rating(username), "room_id": room_id})
+    bus.publish(GameEvent.PLAYER_CONNECTED, {"username": username})
+    return username, room_id
 
 
 async def handle_play(ws: WebSocket, username: str):

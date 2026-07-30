@@ -4,7 +4,7 @@ import cv2
 from rendering.img import Img
 from rendering.sprite_manager import SpriteManager
 from engine.config import COOLDOWN_BY_KIND, DEFAULT_COOLDOWN
-from rendering.config import PIECE_SIZE, BOARD_OFFSET_X, BOARD_OFFSET_Y
+from rendering.config import PIECE_SIZE, BoardGeometry
 # גודל הכלי קצת פחות מגודל המשבצת — נראה יפה יותר ונותן שוליים
 
 
@@ -45,14 +45,18 @@ class Renderer:
         if self._board_data.shape[2] == 3:
             self._board_data = cv2.cvtColor(self._board_data, cv2.COLOR_BGR2BGRA)
 
-        # תמונת הלוח היא 822×828 פיקסלים, לא 800×800.
-        # יש גם גבול דקורטיבי: ~2px משמאל, ~6px מלמעלה.
-        # מחשבים את גודל התא האמיתי מתוך ממדי התמונה בפועל.
+        # תמונת הלוח היא 822×828 פיקסלים, לא 800×800, ויש בה גבול
+        # דקורטיבי של ~2px משמאל ו-~6px מלמעלה. גודל התא נגזר מהממדים
+        # בפועל ולא מקבוע, כדי שהחלפת התמונה לא תדרוש עריכת קוד.
+        #
+        # geometry נחשף החוצה כי BoardMapper בלקוח חייב להשתמש בדיוק
+        # באותם מספרים — אחרת הקליקים ינחתו במשבצת שכנה לזו שמצוירת.
         H, W = self._board_data.shape[:2]
-        self._offset_x = BOARD_OFFSET_X    # פיקסלים של גבול שמאלי
-        self._offset_y = BOARD_OFFSET_Y    # פיקסלים של גבול עליון
-        self._cell_w = (W - self._offset_x) / 8.0   # ~102.5 px
-        self._cell_h = (H - self._offset_y) / 8.0   # ~102.75 px
+        self.geometry = BoardGeometry(image_width=W, image_height=H)
+        self._offset_x = self.geometry.offset_x
+        self._offset_y = self.geometry.offset_y
+        self._cell_w = self.geometry.cell_w
+        self._cell_h = self.geometry.cell_h
 
     # ------------------------------------------------------------------ #
     #  ממשק ציבורי                                                         #

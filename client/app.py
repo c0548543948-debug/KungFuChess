@@ -41,7 +41,8 @@ class ClientApp:
         self.effects = Effects()
         self.display = Cv2Display()
         self.mapper = BoardMapper()
-        self.ws = WSClient(on_message=self._on_server_message)
+        self.ws = WSClient(on_message=self._on_server_message,
+                           on_reconnect=self._resume_payload)
 
         # הקול: הנגן נרשם ל-bus של הלקוח פעם אחת, וכאן מתחילה
         # התיבה "effects trigger" מהתרשים.
@@ -65,6 +66,21 @@ class ClientApp:
             state.login_ok = True
             state.login_error = None
             state.rating = data.get("rating", 1200)
+            state.token = data.get("token")
+            if data.get("message"):
+                notify(data["message"])
+
+        elif msg_type == "resume_ok":
+            # חזרנו לשרת אחרי נפילת רשת. הזהות והחדר שוחזרו, וספירת
+            # ה-resign האוטומטי בוטלה בצד השרת.
+            state.rating = data.get("rating", state.rating)
+            self.effects.toast("החיבור חודש / Reconnected", 1500)
+            notify("החיבור לשרת חודש.")
+
+        elif msg_type == "resume_failed":
+            # הטוקן פג או שהשרת אותחל. אין מה לעשות מכאן אוטומטית.
+            self.effects.toast("החיבור אבד / Connection lost", 4000)
+            notify(f"חיבור מחדש נכשל: {data.get('message')}")
 
         elif msg_type == "login_failed":
             # רק מסמנים את הכישלון. קודם לכן הורם כאן SystemExit — אבל
@@ -249,18 +265,31 @@ class ClientApp:
         """פותח את החיבור לשרת. נעשה פעם אחת, ללא תלות בניסיונות הלוגין."""
         self.ws.connect(self.server_url)
 
-    def try_login(self, username: str, password: str,
-                  timeout_sec: float = 10.0) -> bool:
+    def _resume_payload(self) -> dict | None:
         """
-        שולח בקשת התחברות וממתין לתשובה.
-        מחזיר True אם הצליח, False אם נדחה או שלא הגיעה תשובה.
+        מה לשלוח מיד אחרי התחברות מחדש לשרת.
+
+        רץ בת'רד הרשת, ולכן הוא רק מחזיר את ההודעה ואינו שולח בעצמו.
+        בלי טוקן — כלומר אם הרשת נפלה עוד לפני הכניסה — אין מה לשחזר.
+        """
+        if not self.state.token:
+            return None
+        return {"type": "resume", "token": self.state.token}
+
+    def try_auth(self, action: str, username: str, password: str,
+                 timeout_sec: float = 10.0) -> bool:
+        """
+        שולח בקשת כניסה או הרשמה וממתין לתשובה.
+
+        action הוא "login" או "register" — שני סוגי הודעה נפרדים בשרת,
+        אבל אותה תשובה: login_ok או login_failed.
         """
         state = self.state
         state.login_ok = False
         state.login_error = None
         state.username = username
 
-        self._send({"type": "login", "username": username, "password": password})
+        self._send({"type": action, "username": username, "password": password})
 
         deadline = time.time() + timeout_sec
         while not state.login_ok and state.login_error is None:
@@ -274,31 +303,33 @@ class ClientApp:
     def login_loop(self) -> bool:
         """
         מבקש פרטי התחברות עד שהם מתקבלים.
-        מחזיר False אם המשתמש בחר לוותר (שם משתמש ריק).
+        מחזיר False אם המשתמש בחר לצאת.
         """
         while True:
-            username, password = login()
+            action, username, password = login()
 
-            if not username:
+            if not action:
                 return False
 
-            if self.try_login(username, password):
+            if self.try_auth(action, username, password):
                 return True
 
-            notify(f"\nשגיאת התחברות: {self.state.login_error}")
-            notify("נסי שוב, או השאירי את שם המשתמש ריק כדי לצאת.\n")
+            notify(f"\nשגיאה: {self.state.login_error}")
+            notify("נסי שוב, או בחרי Exit כדי לצאת.\n")
 
     def run(self) -> None:
         self.connect()
 
         if not self.login_loop():
             notify("להתראות.")
+            self.ws.close()
             return
 
         # לולאה חיצונית: בסיום משחק אפשר לחזור ללובי ולהתחיל חדש
         while True:
             if not self.run_lobby():
                 notify("להתראות.")
+                self.ws.close()
                 return
 
             notify("מחכה לשחקן שני...")
@@ -313,6 +344,10 @@ class ClientApp:
                 self._renderer = Renderer(sprite_manager,
                                           board_path=f"{ASSETS_PATH}/board.png",
                                           effects=self.effects)
+                # מיפוי הקליקים מקבל את הגאומטריה של תמונת הלוח שנטענה
+                # בפועל, ולא ניחוש. עד עכשיו שני הצדדים החזיקו עותק נפרד
+                # של אותם מספרים.
+                self.mapper.use_geometry(self._renderer.geometry)
                 self.display.open(self._on_mouse)
 
             play_again = self._loop()
@@ -321,6 +356,7 @@ class ClientApp:
 
             self._start_new_game()
 
+        self.ws.close()
         self.display.close()
 
     def _start_new_game(self) -> None:

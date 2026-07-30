@@ -14,7 +14,7 @@ from server.bus.events import GameEvent
 from server.config import DISCONNECT_RESIGN_SEC
 from server.db.database import init_db
 from server.serializer import serialize_snapshot
-from server.services import game_service
+from server.services import game_service, token_service
 from server.services.game_manager import manager
 from server.services.matchmaker import matchmaker
 
@@ -32,6 +32,11 @@ _last_broadcast: dict[str, float] = {}
 
 # שחקנים מנותקים שממתינים ל-resign אוטומטי: username → זמן הניתוק
 _pending_resign: dict[str, float] = {}
+
+# הערך האחרון של seconds_left ששודר לכל שחקן מנותק: username → int.
+# בלעדיו ההודעה נשלחה בכל טיק של הלולאה — 60 פעמים בשנייה עבור מספר
+# שמשתנה פעם בשנייה.
+_last_countdown_sent: dict[str, int] = {}
 
 
 @app.websocket("/ws")
@@ -72,7 +77,7 @@ def on_player_disconnected(data: dict):
 
 def on_player_connected(data: dict):
     """חיבור מחדש בתוך חלון הזמן מבטל את ה-resign הממתין."""
-    _pending_resign.pop(data.get("username"), None)
+    _forget_countdown(data.get("username"))
 
 
 # --------------------------------------------------------------------- #
@@ -83,24 +88,41 @@ async def _tick_disconnects(now: float) -> None:
     """
     ספירה לאחור לשחקנים מנותקים: משדר את הזמן שנותר, ומכריז resign
     כשהוא נגמר. DISCONNECT_RESIGN_SEC ישב ב-config ואיש לא קרא לו.
+
+    ההודעה משודרת רק כשהמספר עצמו משתנה. קודם לכן היא נשלחה בכל טיק
+    של הלולאה — כ-60 הודעות בשנייה לכל אחד בחדר, כדי להציג מספר שלם
+    שיורד פעם בשנייה. חוץ מהתעבורה, זה גם 60 חבילות בשנייה שנופלות
+    על ה-gateway בלי שום ערך.
     """
     for username, disconnected_at in list(_pending_resign.items()):
         room_id = _user_rooms.get(username)
         if not room_id or manager.get_room(room_id) is None:
-            _pending_resign.pop(username, None)
+            _forget_countdown(username)
             continue
 
         remaining = DISCONNECT_RESIGN_SEC - (now - disconnected_at)
 
         if remaining <= 0:
-            _pending_resign.pop(username, None)
+            _forget_countdown(username)
             await handle_resign(username, room_id)
-        else:
-            await broadcast_to_room(room_id, {
-                "type": "opponent_disconnected",
-                "username": username,
-                "seconds_left": int(remaining) + 1,
-            })
+            continue
+
+        seconds_left = int(remaining) + 1
+        if _last_countdown_sent.get(username) == seconds_left:
+            continue
+
+        _last_countdown_sent[username] = seconds_left
+        await broadcast_to_room(room_id, {
+            "type": "opponent_disconnected",
+            "username": username,
+            "seconds_left": seconds_left,
+        })
+
+
+def _forget_countdown(username: str) -> None:
+    """מסיר שחקן מהספירה לאחור ומהזיכרון של מה שכבר שודר לו."""
+    _pending_resign.pop(username, None)
+    _last_countdown_sent.pop(username, None)
 
 
 async def _tick_matchmaking() -> None:
@@ -162,6 +184,10 @@ async def game_loop():
 @app.on_event("startup")
 async def startup():
     init_db()
+
+    warning = token_service.startup_warning()
+    if warning:
+        print(warning)
 
     # מנויי התיעוד והניקוד — התיבה SUBSCRIBERS בתרשים
     subscribers.register_all(bus)
